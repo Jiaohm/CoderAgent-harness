@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harness Agent</title>
+<style>
+  :root {
+    --bg: #f7f7f8;
+    --panel: #ffffff;
+    --border: #e5e7eb;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --accent: #10a37f;
+    --user-bg: #eef2f6;
+    --trace-bg: #f3f4f6;
+    --red: #b42318;
+    --blue: #1d4ed8;
+    --yellow: #92400e;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 15px;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 20px;
+    background: var(--bg);
+  }
+  .brand { font-size: 15px; font-weight: 600; letter-spacing: .2px; }
+  #status { color: var(--muted); font-size: 12px; }
+
+  main {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 8px 0 24px;
+  }
+  .empty {
+    max-width: 720px;
+    margin: 18vh auto 0;
+    text-align: center;
+    color: var(--muted);
+  }
+  .empty h2 { font-size: 24px; color: var(--text); margin-bottom: 8px; font-weight: 600; }
+  .empty p { margin: 6px 0; }
+
+  .msg {
+    max-width: 860px;
+    margin: 0 auto 16px;
+    padding: 0 20px;
+    display: flex;
+  }
+  .msg.user { justify-content: flex-end; }
+  .msg .bubble {
+    padding: 10px 14px;
+    border-radius: 18px;
+    max-width: 78%;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg.user .bubble {
+    background: var(--user-bg);
+    border: 1px solid #e3e8ee;
+  }
+  .msg.assistant .bubble {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    max-width: 100%;
+    width: 100%;
+    padding: 16px 18px;
+    white-space: normal;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .04);
+  }
+
+  .trace {
+    max-width: 860px;
+    margin: 0 auto 8px;
+    padding: 0 20px;
+  }
+  .trace details {
+    background: var(--trace-bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .trace summary { cursor: pointer; display: flex; gap: 8px; align-items: center; }
+  .trace .tool { color: var(--text); font-weight: 500; }
+  .trace pre {
+    margin: 8px 0 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: Consolas, Menlo, monospace;
+    font-size: 12px;
+    max-height: 240px;
+    overflow: auto;
+  }
+  .line {
+    max-width: 860px;
+    margin: 0 auto 6px;
+    padding: 0 20px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .line.red { color: var(--red); }
+  .line.blue { color: var(--blue); }
+  .line.yellow { color: var(--yellow); }
+
+  .stats {
+    max-width: 860px;
+    margin: 0 auto 18px;
+    padding: 0 20px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .stats code { background: var(--trace-bg); padding: 1px 5px; border-radius: 4px; }
+
+  /* Markdown 渲染 */
+  .md { line-height: 1.75; }
+  .md h1, .md h2, .md h3, .md h4 { margin: 16px 0 8px; color: var(--text); }
+  .md h1 { font-size: 21px; }
+  .md h2 { font-size: 18px; }
+  .md h3 { font-size: 16px; }
+  .md p { margin: 8px 0; }
+  .md ul, .md ol { margin: 8px 0 8px 22px; padding: 0; }
+  .md li { margin: 4px 0; }
+  .md table { border-collapse: collapse; margin: 12px 0; width: 100%; }
+  .md th, .md td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
+  .md th { background: #f9fafb; font-weight: 600; }
+  .md code { background: #f1f3f5; padding: 1px 5px; border-radius: 4px; font-family: Consolas, Menlo, monospace; font-size: 13px; }
+  .md pre.md-code {
+    background: #f6f8fa;
+    border: 1px solid var(--border);
+    padding: 12px;
+    border-radius: 8px;
+    overflow: auto;
+    margin: 10px 0;
+  }
+  .md pre.md-code code { background: none; padding: 0; }
+  .md a { color: var(--blue); }
+  .md hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+  .md blockquote { border-left: 3px solid var(--border); margin: 10px 0; padding-left: 10px; color: var(--muted); }
+
+  .composer {
+    flex: 0 0 auto;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 12px 16px 16px;
+  }
+  .composer-inner {
+    max-width: 860px;
+    margin: 0 auto;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel);
+    padding: 8px 10px 8px 14px;
+    box-shadow: 0 2px 6px rgba(16, 24, 40, .05);
+  }
+  textarea {
+    width: 100%;
+    border: 0;
+    outline: none;
+    resize: none;
+    font: inherit;
+    color: var(--text);
+    background: transparent;
+    line-height: 1.6;
+    max-height: 160px;
+    padding: 6px 0;
+  }
+  .composer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 4px;
+  }
+  .opts { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 12px; }
+  .opts input[type=number] {
+    width: 54px; border: 1px solid var(--border); border-radius: 6px;
+    padding: 3px 5px; font: inherit; color: var(--text); background: var(--panel);
+  }
+  button {
+    border: 0; border-radius: 10px; padding: 8px 18px;
+    background: var(--accent); color: #fff; font: inherit; cursor: pointer;
+  }
+  button:disabled { opacity: .45; cursor: default; }
+  button.stop { background: #111827; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Harness Agent</div>
+  <div id="status">idle</div>
+</header>
+
+<main id="chat">
+  <div class="empty" id="empty">
+    <h2>给 Agent 一个任务</h2>
+    <p>例如：列出当前目录的 markdown 文件</p>
+    <p>例如：用表格总结 sources/harness 下每个文件的作用</p>
+  </div>
+</main>
+
+<footer class="composer">
+  <div class="composer-inner">
+    <textarea id="task" rows="1" placeholder="输入任务，Enter 发送，Shift+Enter 换行"></textarea>
+    <div class="composer-row">
+      <div class="opts">
+        <label>步数 <input id="maxSteps" type="number" value="12" min="1" max="30"></label>
+        <label><input id="observe" type="checkbox"> observe</label>
+        <label title="执行者 + 只读审查者，拒绝即回滚"><input id="review" type="checkbox"> 审查</label>
+      </div>
+      <button id="runBtn" type="button">发送</button>
+    </div>
+  </div>
+</footer>
+
+<script>
+const chat = document.getElementById('chat');
+const empty = document.getElementById('empty');
+const statusEl = document.getElementById('status');
+const runBtn = document.getElementById('runBtn');
+const taskEl = document.getElementById('task');
+let source = null;
+// 新增：会话 id。首次请求为 null，服务端新建后回传；之后每个任务带上，
+// 在同一页面里连续对话可以共享上下文（原实现每个任务都是全新会话）。
+let sessionId = null;
+
+// ---------- Markdown 渲染 ----------
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderInline(text) {
+  return text
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+    .replace(
+      /\[([^\]]+)\]\((https?:[^)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener">$1</a>'
+    );
+}
+
+function splitRow(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '')
+    .split('|').map((cell) => cell.trim());
+}
+
+function renderMarkdown(source) {
+  const lines = escapeHtml(source || '').split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+
+    if (line.trim().startsWith('```')) {
+      const body = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        body.push(lines[i]);
+        i++;
+      }
+      i++;
+      out.push('<pre class="md-code"><code>' + body.join('\n') + '</code></pre>');
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      const level = Math.min(heading[1].length, 4);
+      out.push(`<h${level}>${renderInline(heading[2])}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    if (/^-{3,}$/.test(line.trim())) { out.push('<hr>'); i++; continue; }
+
+    if (
+      line.trim().startsWith('|') &&
+      lines[i + 1] &&
+      /^\s*\|?[\s:|-]*---[\s:|-]*\|?\s*$/.test(lines[i + 1])
+    ) {
+      const header = splitRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        rows.push(splitRow(lines[i]));
+        i++;
+      }
+      out.push(
+        '<table><thead><tr>' +
+        header.map((cell) => `<th>${renderInline(cell)}</th>`).join('') +
+        '</tr></thead><tbody>' +
+        rows.map((row) =>
+          '<tr>' + row.map((cell) => `<td>${renderInline(cell)}</td>`).join('') + '</tr>'
+        ).join('') +
+        '</tbody></table>'
+      );
+      continue;
+    }
+
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*+]\s+/, ''));
+        i++;
+      }
+      out.push('<ul>' + items.map((t) => `<li>${renderInline(t)}</li>`).join('') + '</ul>');
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
+        i++;
+      }
+      out.push('<ol>' + items.map((t) => `<li>${renderInline(t)}</li>`).join('') + '</ol>');
+      continue;
+    }
+
+    const paragraph = [];
+    while (
+      i < lines.length && lines[i].trim() &&
+      !/^(#{1,6}\s|```|\s*[-*+]\s|\s*\d+\.\s|\|)/.test(lines[i])
+    ) {
+      paragraph.push(lines[i]);
+      i++;
+    }
+    out.push('<p>' + renderInline(paragraph.join(' ')) + '</p>');
+  }
+  return out.join('');
+}
+
+// ---------- 消息流 ----------
+function scroll() {
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function addUser(text) {
+  if (empty) empty.remove();
+  const wrap = document.createElement('div');
+  wrap.className = 'msg user';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  wrap.appendChild(bubble);
+  chat.appendChild(wrap);
+  scroll();
+}
+
+function addAssistant(text) {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg assistant';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble md';
+  bubble.innerHTML = renderMarkdown(text || '');
+  wrap.appendChild(bubble);
+  chat.appendChild(wrap);
+  scroll();
+}
+
+function addLine(text, cls) {
+  const node = document.createElement('div');
+  node.className = 'line ' + (cls || '');
+  node.textContent = text;
+  chat.appendChild(node);
+  scroll();
+}
+
+function addTrace(summary, bodyHtml) {
+  const wrap = document.createElement('div');
+  wrap.className = 'trace';
+  const details = document.createElement('details');
+  const head = document.createElement('summary');
+  head.innerHTML = summary;
+  details.appendChild(head);
+  if (bodyHtml) {
+    const body = document.createElement('div');
+    body.innerHTML = bodyHtml;
+    details.appendChild(body);
+  }
+  wrap.appendChild(details);
+  chat.appendChild(wrap);
+  scroll();
+}
+
+function renderRecord(record) {
+  switch (record.event) {
+    case 'task_started':
+      return;
+    case 'llm_reply':
+      // 工具选择阶段的原文是协议文本，不展示；answer/done 的正文会与最终回答重复，
+      // 因此这里也只在“中间输出”折叠里保留。
+      if (record.kind === 'tool' || record.kind === 'bash') return;
+      if (record.text) addTrace('模型中间输出（点击展开）', `<div class="md">${renderMarkdown(record.text)}</div>`);
+      return;
+    case 'tool_call': {
+      const state = record.blocked ? 'blocked' : (record.ok ? 'exit=' + record.exit_code : 'failed');
+      const summary =
+        `<span class="tool">${record.tool}</span>` +
+        `<span>${state} · ${record.latency_ms}ms</span>`;
+      const body =
+        `<pre>${escapeHtml(JSON.stringify(record.args, null, 2))}</pre>` +
+        `<pre>${escapeHtml(record.output || '(无输出)')}</pre>`;
+      addTrace(summary, body);
+      return;
+    }
+    case 'observe_skip':
+      addLine(`observe 跳过 ${record.tool}：${JSON.stringify(record.args)}`, 'yellow');
+      return;
+    case 'done_rejected':
+      addLine('完成被拒：' + (record.reason || ''), 'red');
+      return;
+    case 'answer_rejected':
+      addLine('回答被拒：' + (record.reason || ''), 'red');
+      return;
+    case 'context_compressed':
+      addLine('上下文已压缩', 'blue');
+      return;
+    // 新增：审查者事件（执行者+审查者双 Agent 模式）。
+    case 'review_started':
+      addLine(
+        `审查第 ${record.round} 轮：变更 ${(record.changed_files || []).length} 个文件`,
+        'blue'
+      );
+      return;
+    case 'review_decision':
+      addLine(
+        `审查${record.approved ? '通过' : '拒绝'}：${record.reasons || ''}`,
+        record.approved ? 'blue' : 'red'
+      );
+      return;
+    case 'review_retry':
+      addLine('按审查意见重试', 'yellow');
+      return;
+    case 'checkpoint_rollback':
+      addLine(`已回滚（${record.mode === 'full' ? '全量' : '仅删除/移动'}）`, 'yellow');
+      return;
+    case 'review_error':
+      addLine('审查异常：' + (record.error || ''), 'red');
+      return;
+    case 'review_tool_call': {
+      const summary =
+        `<span class="tool">审查: ${record.tool}</span>` +
+        `<span>${record.ok ? 'ok' : 'failed'}</span>`;
+      addTrace(summary, `<pre>${escapeHtml(JSON.stringify(record.args, null, 2))}</pre>`);
+      return;
+    }
+    case 'review_final':
+      return;
+    case 'task_finished':
+      return;
+    default:
+      addLine(record.event, '');
+  }
+}
+
+function finish(item) {
+  if (item.result) addAssistant(item.result);
+
+  const stats = document.createElement('div');
+  stats.className = 'stats';
+  // 新增：审查结论（仅 review 请求返回）。
+  const review = item.review
+    ? ` · review=${item.review.approved ? 'approved' : 'rejected'}` +
+      `（rounds=${item.review.rounds}, tokens=${item.review.tokens}）`
+    : '';
+  stats.innerHTML =
+    `${item.status} · ${item.reason} · steps=${item.steps} · tokens=${item.tokens}${review} · ` +
+    `<code>${escapeHtml(item.trace || '')}</code>`;
+  chat.appendChild(stats);
+  scroll();
+
+  statusEl.textContent = item.status;
+  runBtn.disabled = false;
+  runBtn.textContent = '发送';
+  runBtn.classList.remove('stop');
+}
+
+function connect(taskId) {
+  if (source) source.close();
+  source = new EventSource(`/api/events/${taskId}`);
+  source.onmessage = (event) => {
+    const item = JSON.parse(event.data);
+    if (item.type === 'event') {
+      renderRecord(item.record);
+    } else if (item.type === 'finished') {
+      finish(item);
+      source.close();
+    } else if (item.type === 'error') {
+      addLine('服务错误：' + item.error, 'red');
+      runBtn.disabled = false;
+      runBtn.textContent = '发送';
+      runBtn.classList.remove('stop');
+    }
+  };
+  source.onerror = () => {
+    statusEl.textContent = 'disconnected';
+    runBtn.disabled = false;
+    runBtn.textContent = '发送';
+    runBtn.classList.remove('stop');
+    source.close();
+  };
+}
+
+async function submit() {
+  const task = taskEl.value.trim();
+  if (!task || runBtn.disabled) return;
+
+  addUser(task);
+  taskEl.value = '';
+  taskEl.style.height = 'auto';
+  statusEl.textContent = 'running';
+  runBtn.disabled = true;
+  runBtn.textContent = '运行中';
+
+  const response = await fetch('/api/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      task,
+      max_steps: Number(document.getElementById('maxSteps').value) || 12,
+      observe: document.getElementById('observe').checked,
+      review: document.getElementById('review').checked,
+      // 新增：带上已有会话 id，续用同一会话（首次为 null）。
+      session_id: sessionId,
+    }),
+  });
+  const data = await response.json();
+  // 新增：记住服务端返回的会话 id，后续任务共享上下文。
+  if (data.session_id) sessionId = data.session_id;
+  connect(data.task_id);
+}
+
+runBtn.addEventListener('click', submit);
+taskEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    submit();
+  }
+});
+taskEl.addEventListener('input', () => {
+  taskEl.style.height = 'auto';
+  taskEl.style.height = Math.min(taskEl.scrollHeight, 160) + 'px';
+});
+</script>
+</body>
+</html>

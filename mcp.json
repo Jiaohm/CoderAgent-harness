@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "fs": {
+      "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "$CWD"],
+      "timeout": 90
+    }
+  }
+}

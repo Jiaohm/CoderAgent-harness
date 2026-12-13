@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.log
+
+# Env / secrets
+.env
+.venv/
+venv/
+
+# Local runtime
+.agent-data/
+.superpowers/
+.idea/
+.models/
+.datasets/
+*.safetensors
+conversations/
+
+# Internal / not public
+AGENTS.md
+new_*Plan.md
+docs/
+eval/
+legacy/
+config.ini
+activate
+conda.bat
