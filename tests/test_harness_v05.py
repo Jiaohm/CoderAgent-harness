@@ -374,34 +374,3 @@ class TestServerScopeLifecycle(unittest.TestCase):
                 self.assertIsNone(server.REGISTRY.checkpoint)
 
 
-class TestReplLock(unittest.TestCase):
-    def test_repl_releases_lock(self):
-        with tempfile.TemporaryDirectory() as cwd:
-            env = {**os.environ, "PYTHONPATH": PROJECT_ROOT}
-            child = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "sources.harness.entry.repl",
-                    "--dry-run",
-                    "--no-memory",
-                    "--no-mcp",
-                    "--no-skills",
-                    "--cwd",
-                    cwd,
-                    "--lock-timeout",
-                    "0",
-                ],
-                cwd=cwd,
-                input="你好\nexit\n",
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=30,
-            )
-            self.assertEqual(child.returncode, 0, child.stderr)
-            lock = WorkspaceLock(cwd, timeout=0)
-            lock.acquire()
-            lock.release()

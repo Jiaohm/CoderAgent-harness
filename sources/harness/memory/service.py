@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -692,6 +693,7 @@ class MemoryService:
         self.repo = repo
         self.tenant_id = tenant_id
         self.embedder = embedder
+        self._warmup_started = False
 
     def _find_similar(self, kind: str, value: str) -> dict | None:
         best = None
@@ -780,9 +782,25 @@ class MemoryService:
     ) -> list[dict]:
         # 原实现无条件 _embed(query)：即使记忆库是空的，也会加载 BGE 模型
         #（首次约 19s），只为了查一张空表。现在先做一次 LIMIT 1 的存在性
-        # 查询（走索引，毫秒级），空库直接返回；有数据时流程与原实现一致。
+        # 查询（走索引，毫秒级），空库直接返回。
         if not self.repo.list(self.tenant_id, limit=1):
             return []
+        embedder = self.embedder
+        if embedder is not None and not getattr(embedder, "is_loaded", True):
+            # 首次任务不阻塞在 BGE 加载上：先用关键词，后台预热，后续再混合检索。
+            if not self._warmup_started:
+                self._warmup_started = True
+                warmup = getattr(embedder, "warmup", None)
+                if warmup:
+                    threading.Thread(target=warmup, daemon=True).start()
+            return self.repo.search(
+                self.tenant_id,
+                query,
+                [],
+                top_k=top_k,
+                kinds=kinds,
+                mode="keyword",
+            )
         return self.repo.search(
             self.tenant_id,
             query,

@@ -26,6 +26,51 @@ class FakeEmbedder:
         return np.ones(8, dtype=np.float32)
 
 
+class ColdEmbedder:
+    """模拟首次使用时的 BGE：未加载时不能阻塞检索。"""
+
+    def __init__(self):
+        self.encoded = 0
+        self.warmup_called = False
+        self._loaded = False
+        self.warmup_event = __import__("threading").Event()
+
+    @property
+    def is_loaded(self):
+        return self._loaded
+
+    def warmup(self):
+        self.warmup_called = True
+        self.warmup_event.set()
+
+    def encode_one(self, text, is_query=False):
+        self.encoded += 1
+        return np.ones(8, dtype=np.float32)
+
+
+class TestColdEmbedderPath(unittest.TestCase):
+    def test_retrieve_uses_keyword_when_embedder_cold(self):
+        from sources.harness.memory.service import MemoryItem
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = SQLiteMemoryRepository(os.path.join(tmp, "memory.db"))
+            repo.upsert(
+                MemoryItem(
+                    tenant_id="t1",
+                    kind="project_fact",
+                    key="code",
+                    value="项目代号 Falcon",
+                )
+            )
+            embedder = ColdEmbedder()
+            service = MemoryService(repo, tenant_id="t1", embedder=embedder)
+            items = service.retrieve("Falcon", top_k=3)
+            repo.close()
+            self.assertTrue(items)
+            self.assertEqual(embedder.encoded, 0)
+            self.assertTrue(embedder.warmup_event.wait(1))
+
+
 class TestSQLiteMemory(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
