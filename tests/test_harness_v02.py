@@ -1,4 +1,4 @@
-"""D3：上下文压缩与会话持久化。"""
+"""上下文压缩与会话持久化。"""
 from __future__ import annotations
 
 import os
@@ -216,7 +216,6 @@ class TestSessionLoop(unittest.TestCase):
             llm, build_registry(self.tmp.name), trace, session=session
         ).run(state)
         contents = [m["content"] for m in llm.last_messages]
-        # 带最近 2 轮（第二、第三轮），更早的不注入。
         self.assertFalse(any("第一轮任务" in c for c in contents))
         self.assertTrue(any("第二轮任务" in c for c in contents))
         self.assertTrue(any("第三轮任务" in c for c in contents))
@@ -257,7 +256,6 @@ class TestSessionLoop(unittest.TestCase):
         self.assertTrue(any("会话摘要" in content for content in contents))
 
     def test_capability_question_skips_history(self):
-        # 能力询问不应被历史里的旧任务带偏。
         session = SessionStore("s1", base_dir=self.base)
         self._run(session, "测试命令是 pytest tests/", ["收到"])
         llm = RecordingLLM(["可以，但 Gate 会拦截工作区外访问。"])

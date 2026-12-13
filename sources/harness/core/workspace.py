@@ -1,10 +1,3 @@
-"""
-Agent workspace and runtime directory resolution.
-
-Agents may only read/write files inside WORK_DIR. Application runtime data
-(logs, screenshots, conversation history) lives in AGENT_RUNTIME_DIR so the
-application source tree can stay read-only in Docker.
-"""
 
 from __future__ import annotations
 
@@ -26,7 +19,6 @@ def _read_config_work_dir() -> str | None:
 
 
 def get_runtime_dir() -> str:
-    """Directory for backend runtime files (logs, screenshots, sessions)."""
     path = os.getenv("AGENT_RUNTIME_DIR", DEFAULT_RUNTIME_DIR).strip()
     if not path:
         path = DEFAULT_RUNTIME_DIR
@@ -34,7 +26,6 @@ def get_runtime_dir() -> str:
 
 
 def get_work_dir() -> str:
-    """Directory where agents may read, write, and execute code."""
     path = os.getenv("WORK_DIR", "").strip() or _read_config_work_dir()
     if not path:
         path = os.path.join(get_runtime_dir(), "workspace")
@@ -59,7 +50,6 @@ def runtime_subdir(name: str) -> str:
 
 
 def is_within_directory(path: str, directory: str) -> bool:
-    """Return True when path resolves inside directory (no traversal escape)."""
     try:
         path_real = os.path.realpath(os.path.abspath(path))
         dir_real = os.path.realpath(os.path.abspath(directory))
@@ -69,13 +59,7 @@ def is_within_directory(path: str, directory: str) -> bool:
 
 
 def resolve_workspace_path(path: str, work_dir: str | None = None) -> str:
-    """
-    Resolve a user or model-provided path inside the agent workspace.
 
-    Raises:
-        ValueError: empty path
-        PermissionError: resolved path escapes the workspace
-    """
     if path is None or not str(path).strip():
         raise ValueError("Empty path")
 

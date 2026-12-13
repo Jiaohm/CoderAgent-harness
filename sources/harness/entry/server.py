@@ -4,10 +4,6 @@
     python -m sources.harness.entry.server --port 8011
 打开 http://127.0.0.1:8011
 
-设计取舍：
-- 不复用原前端（React API），因为数据结构不匹配；
-  这里用单页 HTML + SSE，改动面最小。
-- AgentLoop 是同步的，放在后台线程跑，事件通过 queue 推给 SSE。
 """
 from __future__ import annotations
 
@@ -46,22 +42,14 @@ app = FastAPI(title="Harness Agent")
 
 CWD = os.path.abspath(os.getcwd())
 TRACE_DIR = os.path.join(".agent-data", "traces", "harness")
-# 原实现是 dirname(__file__)/web；server 移入 entry/ 后该路径失效，
-# 静态页面在 harness/web，需上溯一层。
+
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "web")
 
 SKILLS = SkillRegistry()
 NO_MCP = os.environ.get("HARNESS_NO_MCP") == "1"
 MCP = None if NO_MCP else load_mcp_servers(os.path.join(CWD, "mcp.json"), CWD)
 REGISTRY = build_registry(CWD, 60, SKILLS, MCP)
-# 新增：网页端接入长期记忆（原实现 AgentLoop 不传 memory，网页端完全没有记忆）。
-# 存储与 CLI 一致：默认 postgres，连不上回退 SQLite；HARNESS_NO_MEMORY=1 可关。
-#
-# 注意：任务跑在后台线程，而 sqlite3 连接默认禁止跨线程使用
-# （check_same_thread=True），主线程建好的连接在任务线程里一用就抛异常，
-# 且被 loop 里的 try/except 静默吞掉——网页端会表现为“记忆完全不生效”。
-# 因此这里只在启动时探测一次后端类型，真正的 MemoryService 在每个任务
-# 自己的线程里创建、用完关闭。
+
 NO_MEMORY = os.environ.get("HARNESS_NO_MEMORY") == "1"
 MEMORY_TENANT = os.environ.get("HARNESS_MEMORY_TENANT", "default")
 MEMORY_BACKEND = None
@@ -72,7 +60,6 @@ if not NO_MEMORY:
         else "sqlite"
     )
     _probe.close()
-# 新增：审查者专用只读 registry（不传 MCP，理由同 cli.py）。
 REVIEW_REGISTRY = build_registry(CWD, 60, SKILLS, None, read_only=True)
 LLM = DeepSeekLLM()
 TASKS: dict[str, dict] = {}
@@ -82,12 +69,9 @@ class RunRequest(BaseModel):
     task: str
     max_steps: int = 12
     observe: bool = False
-    # 新增：双 Agent 审查与上下文窗口；不传时与原行为一致。
     review: bool = False
     review_max_rounds: int = 2
     context_window: int = 60000
-    # 新增：会话 id。前端首次不传，之后回传同一个 id，
-    # 任务之间共享对话历史（原实现每个任务都是全新会话）。
     session_id: str | None = None
 
 
@@ -109,12 +93,10 @@ def _run(
     request: RunRequest, task_id: str, events: queue.Queue,
     session: SessionStore | None = None,
 ) -> None:
-    # session 放在最后并保底新建：旧调用方（测试）按旧顺序传参仍可用。
     session = session or SessionStore()
     session.touch_latest()
     trace = QueueTrace(task_id, events)
     state = TaskState(task_id=task_id, task=request.task, cwd=CWD)
-    # 连接必须在任务线程里创建（见上方 MEMORY_BACKEND 的说明）。
     memory = (
         None
         if MEMORY_BACKEND is None
@@ -146,10 +128,8 @@ def _run(
                     session=session,
                     skills=SKILLS,
                     mcp=MCP,
-                    # 新增：网页端从此走长期记忆（注入 + 任务结束抽取）。
                     memory=memory,
                 )
-                # 新增：--review 等价能力；审查事件经 QueueTrace 推给 SSE。
                 if request.review:
                     reviewer = Reviewer(LLM, REVIEW_REGISTRY, trace)
                     DualAgentRunner(
@@ -159,8 +139,6 @@ def _run(
                 else:
                     executor.run(state)
             finally:
-                # scope/checkpoint 必须在锁内清理；锁外的 busy 请求
-                # 不能碰它们，否则会清掉正在运行任务的保护。
                 REGISTRY.scope = None
                 REGISTRY.checkpoint = None
     except WorkspaceBusy as exc:
@@ -183,7 +161,6 @@ def _run(
             "result": state.result,
             "trace": trace.path,
             "session_id": session.session_id,
-            # 新增：把审查结论一并返回，页面 stats 行展示。
             "review": (
                 {
                     "approved": state.review_approved,
@@ -201,7 +178,6 @@ def _run(
 def run(request: RunRequest):
     task_id = "hz_" + uuid.uuid4().hex[:12]
     events: queue.Queue = queue.Queue()
-    # 新增：带 session_id 就续用同一会话，否则新建；id 随响应返回给前端。
     session = (
         SessionStore(request.session_id)
         if request.session_id
@@ -236,8 +212,6 @@ def events(task_id: str):
 
 @app.get("/api/trace/{task_id}")
 def trace(task_id: str):
-    # 原实现按 {task_id}.jsonl 精确查找；TraceWriter 现在文件名带时间，
-    # 改为找最新的 *_{task_id}.jsonl，并兼容旧的无时间前缀文件。
     matches = sorted(
         glob.glob(os.path.join(TRACE_DIR, f"*_{task_id}.jsonl"))
     )

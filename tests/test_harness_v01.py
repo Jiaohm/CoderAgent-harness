@@ -1,4 +1,4 @@
-"""D1 终端 Agent 的最小回归：闭环、失败回灌、格式纠正、预算终止、Trace。"""
+"""最小回归：闭环、失败回灌、格式纠正、预算终止、Trace。"""
 from __future__ import annotations
 
 import json
@@ -72,8 +72,7 @@ class TestHarnessV01(unittest.TestCase):
         self.assertTrue(state.steps[1].ok)
         self.assertIn("recovered", state.steps[1].observation)
 
-    # 原测试名 test_invalid_format_is_corrected：纯文本被当格式错误回灌。
-    # 现在纯文本按 answer 处理；任务不含操作意图时直接作为回答结束。
+
     def test_plain_text_becomes_answer(self):
         llm = FakeLLM(["我不会"])
         state = AgentLoop(llm, build_registry(self.tmp.name), self.trace).run(self._state())
@@ -116,7 +115,6 @@ class TestHarnessV01(unittest.TestCase):
         self.assertTrue(state.result)
 
     def test_result_includes_text_outside_answer_block(self):
-        # 模型常把表格写在 answer/done 块外，块内只留一句"完成"。
         llm = FakeLLM(
             [
                 "| 文件 | 职责 |\n| --- | --- |\n| a.py | 示例 |\n"
@@ -129,7 +127,6 @@ class TestHarnessV01(unittest.TestCase):
         self.assertIn("| 文件 |", state.result)
 
     def test_answer_cannot_skip_write(self):
-        # list 成功不等于写入完成；answer 不能绕过写意图。
         llm = FakeLLM(
             [
                 '```tool\n{"tool": "list", "args": {"path": "."}}\n```',
@@ -148,7 +145,6 @@ class TestHarnessV01(unittest.TestCase):
         )
 
     def test_capability_question_blocks_tools(self):
-        # "你能…吗"只回答，不执行；模型尝试跑命令时回灌。
         llm = FakeLLM(
             [
                 "```bash\necho hi\n```",
@@ -268,7 +264,6 @@ class TestHarnessV01(unittest.TestCase):
         self.assertTrue(os.path.exists(kept))
 
     def test_delete_in_subdir_requires_actual_removal(self):
-        # 任务只给文件名、文件在子目录：原来的验收只查根目录，会误判已删除。
         sub = os.path.join(self.tmp.name, "sub")
         os.makedirs(sub)
         target = os.path.join(sub, "1111.md")
@@ -359,11 +354,9 @@ class TestHarnessV01(unittest.TestCase):
         self.assertTrue(needs_action("把hello写进testagent目录下"))
         self.assertTrue(needs_action("把你好写进testagent/hello.txt里"))
         self.assertTrue(needs_action("你都没写啊"))
-        # 能力询问不是执行指令；带"帮我"的仍是请求。
         self.assertFalse(needs_action("你可以查找工作区外的文件吗"))
         self.assertFalse(needs_write("你可以写文件吗"))
         self.assertTrue(needs_action("你可以帮我删除 test.txt 吗"))
-        # "你能…吗"同样是能力询问；"你能把文件删了吗"是请求。
         self.assertTrue(is_capability_question("你能搜索github项目吗"))
         self.assertFalse(needs_action("你能搜索github项目吗"))
         self.assertTrue(needs_action("你能把文件删了吗"))
@@ -378,7 +371,6 @@ class TestHarnessV01(unittest.TestCase):
         self.assertEqual(parse_action("```bash\nls\n```"), ("bash", "ls"))
         self.assertEqual(parse_action("```done\n好了\n```"), ("done", "好了"))
         self.assertEqual(parse_action("```answer\n你好\n```"), ("answer", "你好"))
-        # 原实现返回 invalid；现在纯文本归为 answer，由任务类型决定是否接受。
         self.assertEqual(parse_action("随便说说"), ("answer", "随便说说"))
 
     def test_tools_take_priority_over_done(self):
@@ -469,7 +461,6 @@ class TestHarnessV01(unittest.TestCase):
         self.assertEqual(payload["args"]["start"], 1)
 
     def test_parse_dsml_embedded_tool(self):
-        # DeepSeek 会用自己的 DSML 标记包 JSON，原实现整段当纯文本。
         text = (
             "<｜｜DSML｜｜ calls>\n"
             '<｜｜DSML｜｜ invoke name="tool">\n'
@@ -508,7 +499,6 @@ class TestGateAndTools(unittest.TestCase):
         self.assertTrue(self.gate.check_path("sub/a.txt").allowed)
 
     def test_gate_blocks_relative_parent_write(self):
-        # 原实现只查绝对路径，printf > ../file 能直接写出工作区。
         self.assertFalse(
             self.gate.check_bash(
                 "printf 'hello' > ../outside_b.txt"
@@ -542,7 +532,6 @@ class TestGateAndTools(unittest.TestCase):
         self.assertTrue(self.gate.check_bash("bash -c 'echo hi'").allowed)
 
     def test_gate_allows_dev_null_redirect(self):
-        # 原实现把 2>/dev/null 当成工作区外写操作拦截。
         self.assertTrue(self.gate.check_bash("ls 2>/dev/null").allowed)
         self.assertTrue(
             self.gate.check_bash("python -m pytest 2>&1").allowed

@@ -12,7 +12,6 @@ import time
 
 
 def _enable_vt() -> None:
-    """Windows 控制台开启 ANSI 处理；失败时由 style 降级为无色。"""
     global _VT_ENABLED
     try:
         import ctypes
@@ -38,7 +37,6 @@ def configure_console() -> None:
             kernel32.SetConsoleCP(65001)
             _enable_vt()
         except Exception:
-            # 非真实控制台（IDE、重定向）没有代码页，忽略即可。
             pass
 
     for stream in (sys.stdout, sys.stderr):
@@ -94,7 +92,6 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$", re.M)
 
 
 def _left_headings(text: str) -> str:
-    """rich 默认把标题居中并给 h1 加边框；终端里改成左对齐加粗。"""
     return _HEADING_RE.sub(
         lambda match: f"**{match.group(2).strip()}**", text
     )

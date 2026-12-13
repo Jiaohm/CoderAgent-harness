@@ -1,9 +1,7 @@
 """python -m sources.harness.entry.cli --task "..." [--dry-run] [--cwd .]
 
-不带 --task 时进入交互模式（原 repl.py 的流程合并到这里）：
+不带 --task 时进入交互模式：
 输入任务 -> 实时看每一步 -> 完成后再输入下一个，exit 退出。
-两个模式共用同一套参数与运行环境；交互模式额外支持 --review /
---context-window / --session，不再需要单独维护两份入口逻辑。
 """
 from __future__ import annotations
 
@@ -108,12 +106,6 @@ def _make_confirm(trace, policy: ApprovalPolicy):
 
 def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
     """执行一个任务；单任务模式与交互模式共用这一条流程。
-
-    原实现：cli.py 的 main() 直接写死单任务流程（锁、trace、scope 都在
-    main 里），repl.py 另有一份几乎相同的循环体。合并后：
-    - registry 只在启动时构建一次，scope/checkpoint 按任务替换
-      （沿用 repl.py 的做法；cli.py 原来是在构建时传入，等价）；
-    - 锁、trace、task_id 每个任务重新获取/创建（repl.py 的做法）。
     """
     cwd = runtime["cwd"]
     lock = WorkspaceLock(
@@ -152,9 +144,7 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
             runtime["registry"],
             trace,
             max_steps=args.max_steps,
-            # 新增：把 --context-window 透传给 AgentLoop；不传时与原实现等价（默认 60000）。
             context_window=args.context_window,
-            # --verbose 只控制工具输出是否全量；默认由 display 渲染紧凑进度。
             verbose=args.verbose,
             display=True,
             observe=args.observe,
@@ -163,11 +153,7 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
             mcp=runtime["mcp"],
             memory=runtime["memory"],
         )
-        # 原实现只有单 Agent：执行者自己说完成就结束。
-        # 新实现保留原路径；--review 时才多跑一个只读审查者。
         if args.review:
-            # 审查者只给 read/list/search；MCP server 可能暴露 exec/apply_patch
-            # 这类名字看不出写操作的工具，所以不把 MCP 传给审查者。
             reviewer = Reviewer(
                 ProgressLLM(base_llm, "Reviewing"),
                 runtime["review_registry"],
@@ -192,7 +178,6 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
         lock.release()
 
     if interactive:
-        # 交互模式沿用 repl.py 的简洁输出：每步由 verbose 打印，这里只报 trace。
         print(style(f"trace: {_display_trace(trace.path)}", "dim"))
         return
     print(style(f"task:   {task_id}", "dim"))
@@ -201,21 +186,15 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
 
 
 def main() -> None:
-    # 原实现：只把 sys.stdout 改成 UTF-8。Git Bash 按 UTF-8 解释所以正常，
-    # 但 cmd / PowerShell 的控制台代码页仍是 GBK，UTF-8 字节被当 GBK 解码，
-    # 中文依旧乱码。现在先切控制台代码页到 65001，再统一 UTF-8 输出。
     configure_console()
 
     parser = argparse.ArgumentParser(description="D1 CoderAgent")
-    # 新增：--task 改为可选。不传时进入交互模式（原 repl.py 的能力），
-    # 传了就是原来的单任务模式，行为不变。
     parser.add_argument(
         "--task", default=None,
         help="要完成的任务；不传则进入交互模式",
     )
     parser.add_argument("--cwd", default=".", help="工作目录")
     parser.add_argument("--max-steps", type=int, default=12)
-    # 新增：上下文窗口大小。原实现写死 60000（AgentLoop 默认值），
     # 演示/测试上下文压缩时需要调小窗口才能快速触发；生产保持默认即可。
     parser.add_argument(
         "--context-window", type=int, default=60000,
@@ -231,8 +210,6 @@ def main() -> None:
     parser.add_argument("--observe", action="store_true", help="只记录不执行")
     parser.add_argument("--resume", action="store_true", help="恢复最近一次会话")
     parser.add_argument("--session", default=None, help="指定会话 id")
-    # 新增：交互模式下强制新开会话（原 repl.py 的 --new-session）；
-    # 单任务模式本来就是新会话，此参数无影响。
     parser.add_argument(
         "--new-session", action="store_true", help="交互模式强制新会话",
     )
@@ -256,16 +233,11 @@ def main() -> None:
     args = parser.parse_args()
 
     cwd = os.path.abspath(args.cwd)
-    # 用 is None 判断：--task ""（空字符串）仍按单任务执行，与原行为一致。
     interactive = args.task is None
 
-    # 原实现：cli.py 与 repl.py 各自重复构建一遍这些组件。
-    # 合并后只在启动时构建一次，两个模式共享。
     real_llm = None if args.dry_run else DeepSeekLLM(temperature=args.temperature)
 
     def make_llm():
-        # dry-run 每个任务重建脚本化回复（原 repl.py 的做法），
-        # 否则交互模式下第二个任务会直接拿到上一个的 done。
         return FakeLLM(list(DRY_RUN_REPLIES)) if args.dry_run else real_llm
 
     skills = None if args.no_skills else SkillRegistry()
@@ -279,7 +251,6 @@ def main() -> None:
         )
     )
     registry = build_registry(cwd, args.timeout, skills, mcp)
-    # --review 的只读 registry 与任务无关，启动时建一次即可。
     review_registry = (
         build_registry(cwd, args.timeout, skills, None, read_only=True)
         if args.review
@@ -295,7 +266,6 @@ def main() -> None:
         else:
             session = SessionStore()
     else:
-        # 交互模式：默认恢复最近会话（原 repl.py 行为）；
         # --new-session 强制新开，--session 固定到指定会话。
         if args.session:
             session = SessionStore(args.session)
@@ -349,7 +319,6 @@ def main() -> None:
             memory.close()
 
     if interactive:
-        # 交互退出汇总（原 repl.py 行为）。
         session_tokens = sum(
             record.get("tokens", 0)
             for record in session.load()

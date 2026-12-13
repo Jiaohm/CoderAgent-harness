@@ -1,14 +1,4 @@
-"""跨任务会话存储（D3）。
-
-借鉴：
-- pi：历史只 append，不重写；恢复时按顺序重建 messages。
-- 业界实践：压缩摘要作为一条消息写回历史，而不是删原记录。
-- dsh：记录会话开始时的 cwd，恢复时提示环境变化。
-
-与 trace 的区别：
-- trace：单任务审计，按事件回放。
-- session：跨任务上下文，用于恢复对话。
-"""
+"""跨任务会话存储。"""
 from __future__ import annotations
 
 import json
@@ -23,7 +13,6 @@ SESSION_DIR = os.environ.get(
 
 
 def new_session_id() -> str:
-    # 原实现只有随机 id，文件名看不出创建时间；现在把时间放进 session id，
     # 文件名（{session_id}.jsonl）自然带时间，便于审计。
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
     return f"s_{stamp}_{uuid.uuid4().hex[:8]}"
@@ -102,7 +91,6 @@ class SessionStore:
         self, max_tasks: int = 2, limit: int = 60
     ) -> list[dict]:
         """只带最近 N 个任务的历史。
-        原实现带整个会话最近 60 条，很久以前的任务会污染当前问题
         """
         records = [
             record
@@ -156,8 +144,6 @@ class SessionStore:
 
     @classmethod
     def open_latest(cls, base_dir: str = SESSION_DIR) -> "SessionStore | None":
-        # 读 .agent-data/sessions/harness/latest 这个指针文件，
-        # 内容是上次 touch_latest() 写进去的 session_id
         session_id = cls.latest_id(base_dir)
         if not session_id:
             return None

@@ -1,11 +1,4 @@
-"""上下文压缩（D3）。
-
-借鉴业界分层压缩做法：
-1) 无损剪枝：把过长的旧工具输出压成一行，不丢事件顺序；
-2) 有损摘要：把较早的对话交给 LLM 压成事实摘要；
-3) 熔断：两次处理后仍超限就终止，避免无限压缩。
-
-不做 pi 的 session 树 / 分支：当前是线性任务，分支没有使用场景。
+"""上下文压缩
 """
 from __future__ import annotations
 
@@ -37,10 +30,6 @@ class ContextManager:
     def maybe_compress(
         self, messages: list[dict], state, force: bool = False
     ) -> tuple[list[dict], str | None]:
-        """返回 (可能压缩后的 messages, 摘要文本或 None)。
-        有真实 prompt_tokens 就用它；字符估算在长列表输出下会明显偏低，
-        导致上下文已经接近窗口却迟迟不压缩（模型会自己输出 system_warning）。
-        """
         # force=True 跳过这层判断:模型自己吐出上下文警告时，不再看阈值，直接强制压缩
         limit = int(self.max_tokens * self.threshold) # 0.6 × 窗口
         actual = state.last_prompt_tokens or self.estimate(messages)
@@ -52,9 +41,7 @@ class ContextManager:
             state.compactions += 1
             return pruned, None
 
-        # 只有中间段足够多，才值得调用 LLM 摘要。
-        # 原实现消息太少时直接抛 ContextOverflow，任务会无谓失败；
-        # 现在跳过摘要，交给下面的强制截断兜底。
+
         if len(pruned) > self.keep_recent + 2:
             summarized, summary = self._summarize(pruned, state)
             if self.estimate(summarized) <= self.max_tokens:
@@ -70,7 +57,6 @@ class ContextManager:
 
     def _force_fit(self, messages: list[dict]) -> list[dict]:
         """最后兜底：从最新往回保留，超长内容截头留尾。
-        只有 system 本身就超过窗口时才无法兜底，此时才熔断。
         """
         if not messages:
             return messages
@@ -111,10 +97,7 @@ class ContextManager:
     def _summarize(
         self, messages: list[dict], state
     ) -> tuple[list[dict], str]:
-        """
-        ：messages[0]（system）+ 中间段交给 LLM 压成 200 字事实摘要（变成一条 user 消息）+ 最近 8 条原样保留
-        """
-        # 确保有足够的历史可摘要
+
         if len(messages) <= self.keep_recent + 2:
             raise ContextOverflow("没有足够的历史可摘要")
 

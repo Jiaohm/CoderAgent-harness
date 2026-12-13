@@ -1,4 +1,4 @@
-"""D6 审查者：独立上下文、只读工具、最多 3 步。"""
+"""审查者：独立上下文、只读工具、最多 3 步。"""
 from __future__ import annotations
 
 import re
@@ -51,10 +51,6 @@ class ReviewDecision:
 
 
 def parse_review_verdict(text: str) -> ReviewDecision | None:
-    # 只接受明确的 "APPROVED:" / "REJECTED:"。
-    # 原实现见 "APPROVED" 就通过，导致 "NOT APPROVED" / "无法判断是否
-    # APPROVED" 被当成通过；设计 §4.2 要求解析失败按拒绝处理，所以这里
-    # 返回 None，由调用方保守地判为拒绝。
     match = _VERDICT_RE.search(text)
     if not match:
         return None
@@ -64,7 +60,6 @@ def parse_review_verdict(text: str) -> ReviewDecision | None:
 
 
 class TraceProxy:
-    """给 trace 记录加 actor，并保留内存副本供副作用判定。"""
 
     def __init__(self, writer, actor: str):
         self.writer = writer
@@ -180,10 +175,6 @@ class DualAgentRunner:
 
     @staticmethod
     def _sync(origin, current):
-        """把最终轮的状态回写到调用方持有的对象
-        重试会新建 TaskState；CLI / eval / 测试都检查最初传入的 state，
-        不回写的话它们只看到第一轮结果。
-        """
         if origin is current:
             return origin
         origin.status = current.status
@@ -210,11 +201,7 @@ class DualAgentRunner:
         changes = snapshot.diff(baseline, snapshot.capture())
 
         # 快照是权威触发：git apply / python build.py / npm install 这类
-        # 不命中写命令正则、也不置 state.wrote 的真实修改也能被捕获。
-        # state.wrote / trace 只作兜底（写后又还原、或快照跳过的路径）。
         if not changes and not (
-            # 从内存 trace 里找“成功的写操作证据”，比文件快照比对多一种触发审查的依据，
-                # 防止“改了又还原”或快照盲区被漏审。
             state.wrote or has_side_effects(executor_trace.records)
         ):
             # 工作区没改，跳过审查
@@ -249,7 +236,6 @@ class DualAgentRunner:
                 )
             except Exception as exc:
                 # 审查者自身失败不能把执行者的结果一起吞掉；
-                # 按“拒绝”处理并记录原因，评测仍按最终文件状态判分。
                 decision = ReviewDecision(False, f"审查异常：{exc}", 0, 0)
                 self.trace.write(
                     "review_error",
@@ -269,9 +255,6 @@ class DualAgentRunner:
                 },
             )
             if decision.approved:
-                # 设计 §4.4：审查通过即 done/review_approved。
-                # 原实现直接返回执行者状态；执行者 max_steps 耗尽但产物
-                # 被审查者认可时，CLI 仍会显示 failed，与最终结论矛盾。
                 current.status = "done"
                 current.stop_reason = "review_approved"
                 current.review_rounds = review_rounds
@@ -288,7 +271,7 @@ class DualAgentRunner:
                 )
                 return self._sync(origin, current)
             # 中间轮只回滚 delete/move，保留 write/append 的正确改动；
-            # 最终轮才全量回滚。这样重试提示“只修复”才成立。
+            # 最终轮才全量回滚。
             final_round = round_index >= self.max_rounds
             if checkpoint and checkpoint.exists():
                 try:
@@ -339,7 +322,6 @@ class DualAgentRunner:
             next_state.tokens = current.tokens
             next_state.steps = list(current.steps)
             next_state.wrote = current.wrote
-            # 执行者在新 state 上运行，current = next_state，循环继续
             self.executor.run(next_state)
             current = next_state
         # 循环结束，审查未通过

@@ -9,9 +9,7 @@ SKIP_DIRS = {
     "__pycache__", ".models", ".datasets", ".pytest_cache", ".idea",
     ".ruff_cache", ".mypy_cache", ".tox", ".nox",
 }
-# 原实现上限 200：仓库根目录（CLI 默认 --cwd .）轻松超过 200 个文件，
-# 新增文件可能把边界上的文件挤出快照，产生一对虚假的 added/deleted。
-# 现在提高到 5000，并跳过缓存目录；仍保留上限避免超大工作区拖慢审查。
+
 MAX_FILES = 5000
 MAX_CONTENT_CHARS = 4000
 
@@ -29,9 +27,6 @@ class ArtifactSnapshot:
 
     # 负责采集工作目录下所有文件的指纹快照，作为执行任务前后的对比基线
     def capture(self) -> dict[str, tuple[int, int]]:
-        # 原实现用 sha256 且跳过 >1MB 文件：900KB 文件 append 到 1.1MB 后，
-        # 前一次有、后一次没有，diff 会误报 deleted。现在用 (size, mtime_ns)
-        # 覆盖所有大小，大文件也能检测到修改；内容渲染仍由 _content 截断。
         snapshot: dict[str, tuple[int, int]] = {}
         for root, dirs, files in os.walk(self.cwd):
             dirs[:] = [name for name in dirs if name not in SKIP_DIRS]

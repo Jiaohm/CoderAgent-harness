@@ -1,4 +1,4 @@
-"""D5 记忆：SQLite/Postgres 双适配器与写入治理。"""
+"""SQLite/Postgres 双适配器与写入治理。"""
 from __future__ import annotations
 
 import os

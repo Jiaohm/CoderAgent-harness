@@ -1,12 +1,4 @@
-"""长期记忆（D5）：Postgres/pgvector 与 SQLite 双适配器。
-
-设计对标：
-- Letta：Postgres + pgvector；本项目用 tenant_id / kind 做隔离与分类。
-- Mem0：抽取 → 去重 → 更新/删除；本项目用 UNIQUE(tenant, kind, key) + history。
-- Zep：时序；本项目用 created_at / updated_at / expires_at。
-
-存储层可替换：同一个 MemoryService 跑在两种 Repository 上。
-"""
+"""长期记忆：Postgres/pgvector 与 SQLite 双适配器。"""
 from __future__ import annotations
 
 import os
@@ -28,7 +20,7 @@ MAX_VALUE_CHARS = 200
 _SECRET_RE = re.compile(r"(api[_-]?key|token|password|secret)\s*[:=]", re.I)
 _ABS_PATH_RE = re.compile(r"(^|\s)([A-Za-z]:\\|/home/|/Users/|/root/)")
 
-# 身份/偏好可长期保存；证件、手机号、住址、密钥一律不记。
+
 _SENSITIVE_VALUE_RE = re.compile(
     r"\d{17}[\dXx]"
     r"|\b1[3-9]\d{9}\b"
@@ -37,7 +29,7 @@ _SENSITIVE_VALUE_RE = re.compile(
     re.I,
 )
 
-# 模型自身困惑/工具失败不是长期事实，写入前过滤。
+
 _SELF_NOISE_RE = re.compile(
     r"(助手|模型|我无法|未能|没有权限|工具调用上限|无法定位|存储位置|执行上限)",
     re.I,
@@ -53,7 +45,7 @@ EXTRACT_KINDS = {
     "event",
 }
 
-# 同义 key 归一化，避免同一事实写成 grade_major / 年级专业 / education 三条。
+# 同义 key 归一化
 _KEY_ALIASES = {
     "identity": {
         "年级专业": "education",
@@ -101,7 +93,6 @@ _STOP_CHARS = set("的了是在和与及或我你他她它")
 
 def _bigrams(text: str) -> set[str]:
     text = re.sub(r"\s+", "", text.lower())
-    # 去掉高频虚词，避免"研二计算机专业学生"和"研二计算机专业的学生"相似度被拉低。
     text = "".join(ch for ch in text if ch not in _STOP_CHARS)
     return {text[index : index + 2] for index in range(len(text) - 1)}
 
@@ -118,14 +109,12 @@ def _similar_value(left: str, right: str) -> float:
 
 
 DEFAULT_TTL_DAYS = {
-    # 新六类
     "identity": None,
     "preference": None,
     "constraint": 365,
     "project_fact": 90,
     "goal": 90,
     "event": 7,
-    # 兼容旧记忆
     "user_pref": None,
     "failure_note": 30,
     "task_outcome": 14,
@@ -506,7 +495,6 @@ class PostgresMemoryRepository(MemoryRepository):
             )
             """
         )
-        # 小数据量先不建向量索引；生产可加 HNSW/IVFFlat。
 
     @staticmethod
     def _vec_literal(vector: list[float]) -> str:
@@ -734,9 +722,9 @@ class MemoryService:
         operation: str = "UPDATE",
     ) -> bool:
         """
-        依次做：kind 白名单 → key 归一化（同义词映射）→
+        依次做：kind 白名单 → key 归一化→
         四操作 ADD/UPDATE/DELETE/NOOP → 敏感信息/长度/绝对路径/自噪声过滤 →
-        相似值合并（Jaccard ≥0.8）→ 按 kind 设 TTL → BGE 编码 → repo.upsert
+        相似值合并→ 按 kind 设 TTL → BGE 编码 → repo.upsert
         """
         if kind not in ALLOWED_KINDS:
             return False
@@ -780,9 +768,6 @@ class MemoryService:
     def retrieve(
         self, query: str, top_k: int = 5, kinds=None, mode: str = "hybrid"
     ) -> list[dict]:
-        # 原实现无条件 _embed(query)：即使记忆库是空的，也会加载 BGE 模型
-        #（首次约 19s），只为了查一张空表。现在先做一次 LIMIT 1 的存在性
-        # 查询（走索引，毫秒级），空库直接返回。
         if not self.repo.list(self.tenant_id, limit=1):
             return []
         embedder = self.embedder

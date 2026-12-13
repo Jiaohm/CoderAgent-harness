@@ -1,7 +1,7 @@
 """手动回滚任务的文件备份。
 
 用法：
-    python -m sources.harness.control.rollback --task-id hz_xxx [--cwd .]
+    python -m sources.harness.control.rollback --task-id hz_xxx
 """
 from __future__ import annotations
 

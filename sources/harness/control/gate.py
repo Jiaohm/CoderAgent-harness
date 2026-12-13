@@ -1,7 +1,5 @@
 """确定性 Gate：执行前拦截危险命令、工作区外路径和敏感文件。
 
-为什么用规则而不是 LLM：权限判断要可复现、可单测；
-模型判断可能被 prompt 注入绕过。规则只做 best-effort，不是安全沙箱。
 """
 from __future__ import annotations
 
@@ -67,7 +65,7 @@ def _exec_outside(command: str) -> str:
             return path
     return ""
 
-# 这些是丢弃/转发输出的设备，不是工作区外写文件。
+
 _SAFE_DEVICES = ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty")
 
 
@@ -92,7 +90,6 @@ def _dangerous_rm(command: str) -> str:
 
 
 def _normalize(path: str) -> str:
-    """把 Git Bash 风格 /d/xxx 还原成 Windows 盘符路径。"""
     if os.name == "nt" and re.match(r"^/[A-Za-z]/", path):
         return path[1].upper() + ":" + path[2:].replace("/", "\\")
     return path
@@ -123,7 +120,7 @@ class Gate:
                 False, "访问敏感目录（变量路径）", "dangerous"
             )
 
-        # cd 到工作区外、或 cd 到动态目录，会绕过后续所有路径检查。
+
         for match in _CD_RE.finditer(command):
             path = match.group(1).strip("'\"")
             if path.startswith(("$(", "`", "$")):
@@ -140,13 +137,11 @@ class Gate:
             )
 
         if _WRITE_HINT.search(command):
-            # 原实现只检查绝对路径，`printf > ../outside.txt` 直接越过工作区。
             if re.search(r"\.\.[\\/]", command):
                 return GateDecision(
                     False, "写操作指向工作区父目录", "dangerous"
                 )
             for path in _ABS_PATH.findall(command):
-                # 原实现会把 2>/dev/null 当成工作区外写入拦截，浪费模型步数。
                 if path.startswith(_SAFE_DEVICES):
                     continue
                 if not self._inside(path):
@@ -164,7 +159,6 @@ class Gate:
 
     def _inside(self, path: str) -> bool:
         path = _normalize(path)
-        # Windows 上 /tmp/x 这类 Unix 绝对路径无法映射到工作区，按工作区外处理。
         if (
             os.name == "nt"
             and path.startswith("/")

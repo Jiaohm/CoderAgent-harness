@@ -1,12 +1,4 @@
-"""Skill 渐进加载（D4）。
-
-借鉴 pi：
-- 启动只把 name + description 注入 system prompt；
-- 任务匹配时，模型调用 skill 工具加载 SKILL.md 全文；
-- 全文有长度上限，避免单次加载挤占预算。
-
-目的：领域知识不再全量塞进 system prompt，按需加载。
-"""
+"""Skill 渐进加载。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,7 +8,6 @@ DEFAULT_ROOTS = ("skills", ".agent-data/skills")
 
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:
-    """解析 --- 包裹的简单 key: value 头，不引入 YAML 依赖。"""
     if not text.startswith("---"):
         return {}, text
     parts = text.split("---", 2)

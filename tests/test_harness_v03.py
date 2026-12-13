@@ -1,4 +1,4 @@
-"""D4：Skill 渐进加载（MCP 测试单独追加）。"""
+"""Skill 渐进加载（MCP 测试单独追加）。"""
 from __future__ import annotations
 
 import os

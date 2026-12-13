@@ -1,7 +1,5 @@
 """同一 cwd 的跨进程任务锁。
 
-只约束协作的 Agent 进程，不是 OS 沙箱；外部编辑器仍可改文件。
-Windows 用 msvcrt.locking，POSIX 用 fcntl.flock；进程退出时由 OS 释放。
 """
 from __future__ import annotations
 

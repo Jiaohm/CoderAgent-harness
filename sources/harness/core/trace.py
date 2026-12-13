@@ -15,8 +15,6 @@ class TraceWriter:
         self.task_id = task_id
         self.trace_dir = trace_dir or runtime_subdir("traces")
         os.makedirs(self.trace_dir, exist_ok=True)
-        # 原实现用 {task_id}.jsonl，复跑同名任务会覆盖/追加，无法按时间审计。
-        # 现在文件名前缀当前时间（毫秒），每次运行独立，便于回放和清理。
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
         self.path = os.path.join(
             self.trace_dir, f"{stamp}_{task_id}.jsonl"

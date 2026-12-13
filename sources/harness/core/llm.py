@@ -1,7 +1,4 @@
-"""LLM 接口：协议 + DeepSeek 实现 + 测试用 Fake。
-
-为什么不用项目里的 Provider：Provider 只返回字符串，
-这里需要统一的 token 计数，且测试要能完全离线。
+"""LLM 接口
 """
 from __future__ import annotations
 

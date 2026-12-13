@@ -8,13 +8,9 @@ __pycache__/
 build/
 dist/
 *.log
-
-# Env / secrets
 .env
 .venv/
 venv/
-
-# Local runtime
 .agent-data/
 .superpowers/
 .idea/
@@ -22,8 +18,6 @@ venv/
 .datasets/
 *.safetensors
 conversations/
-
-# Internal / not public
 AGENTS.md
 new_*Plan.md
 docs/

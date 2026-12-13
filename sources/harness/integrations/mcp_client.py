@@ -1,12 +1,4 @@
-"""最小 MCP client（D4）。
-
-为什么自实现而不是用 mcp SDK：
-- SDK 的依赖链会牵动 cryptography/opentelemetry，当前环境安装受阻；
-- MCP stdio 传输就是 newline-delimited JSON-RPC 2.0，协议本身很小；
-- 自己实现能把 initialize / tools/list / tools/call 讲清楚。
-
-只实现 client 需要的四个方法，不做 resources/prompts/sampling。
-"""
+"""最小 MCP client。"""
 from __future__ import annotations
 
 import hashlib
@@ -126,14 +118,10 @@ class MCPBundle:
     def __init__(self):
         self.clients: list[MCPClient] = []
         self.tools: dict[str, dict] = {}
-        # 新增：延迟启动。原实现 load 时就 spawn 所有 server + 握手（实测 3.8s/次），
-        # 现在启动只读磁盘上的工具表缓存（毫秒级）；进程在第一次真正调用
-        # 该 server 的工具时才 spawn，prompt 里的工具清单不受影响。
         self._specs: dict[str, dict] = {}
         self._clients: dict[str, MCPClient] = {}
 
     def add_server(self, server_name: str, client: MCPClient) -> None:
-        # 保留原接口（立即启动 + 列工具），供测试/其他调用方使用。
         self.clients.append(client)
         for tool in client.list_tools():
             self._add_tool(server_name, tool)
@@ -146,8 +134,6 @@ class MCPBundle:
         timeout: int,
         cache_path: str,
     ) -> None:
-        """新增：登记 server。有有效缓存则不 spawn，只装载工具表；
-        无缓存（首次运行或 mcp.json 变更）才启动并回写缓存。"""
         self._specs[server_name] = {
             "command": command, "cwd": cwd, "timeout": timeout,
         }
@@ -203,7 +189,6 @@ class MCPBundle:
 
 
 def _prepare_command(command: list[str]) -> list[str]:
-    """Windows 下 npx 是 .cmd，Popen 需要先解析再包一层 cmd /c。"""
     command = list(command)
     resolved = shutil.which(command[0])
     if resolved:
@@ -217,7 +202,6 @@ CACHE_VERSION = 1
 
 
 def _tool_cache_path(server_name: str, command: list[str], cwd: str) -> str:
-    """缓存键 = server 名 + 启动命令 + cwd；mcp.json 变更会自动换路径。"""
     key = json.dumps(
         {"v": CACHE_VERSION, "command": command, "cwd": cwd},
         ensure_ascii=False, sort_keys=True,
@@ -229,7 +213,6 @@ def _tool_cache_path(server_name: str, command: list[str], cwd: str) -> str:
 
 
 def _load_tool_cache(path: str) -> list[dict] | None:
-    """读工具表缓存；缺失/损坏/版本不符都返回 None（退化为启动握手）。"""
     try:
         with open(path, encoding="utf-8") as file:
             data = json.load(file)
@@ -242,7 +225,7 @@ def _load_tool_cache(path: str) -> list[dict] | None:
 
 
 def _write_tool_cache(path: str, tools: list[dict]) -> None:
-    """写缓存失败不影响主流程（下次仍然启动握手）。"""
+    """写缓存失败不影响主流程。"""
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as file:
@@ -257,9 +240,6 @@ def _write_tool_cache(path: str, tools: list[dict]) -> None:
 def load_mcp_servers(config_path: str, cwd: str, timeout: int = 90):
     """读取 mcp.json 登记所有 server；文件不存在返回 None。
 
-    原实现：启动即 spawn 每个 server 并 list_tools（每次约 3.8s）。
-    新实现：有工具表缓存时零启动开销，进程延迟到第一次工具调用；
-    prompt() 里的 MCP 工具清单仍然完整（来自缓存）。
     """
     if not os.path.exists(config_path):
         return None

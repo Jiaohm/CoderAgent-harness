@@ -1,7 +1,4 @@
-"""破坏性操作的备份与回滚（A 方案）。
-
-只覆盖工具层 delete/move/write/append；bash/MCP 不在本轮。
-所有 OSError/ValueError 在公共入口归一为 CheckpointError，registry 据此 block。
+"""破坏性操作的备份与回滚。
 """
 from __future__ import annotations
 
@@ -16,7 +13,7 @@ class CheckpointError(RuntimeError):
     pass
 
 
-# 中间轮只回滚不可逆操作；write/append 保留给模型修。
+# 中间轮只回滚不可逆操作
 DESTRUCTIVE_OPS = {"delete", "move-source", "move-destination"}
 
 
@@ -64,8 +61,6 @@ class CheckpointStore:
     def _handle(self, op: str, raw, created_if_missing: bool) -> None:
         target = self._normalize(str(raw))
         if target in self._seen:
-            # 已备份过的路径再次被 delete/move：补一条不可逆标记，
-            # 中间轮回滚才能用它恢复（write/append 仍然跳过）。
             if op in DESTRUCTIVE_OPS:
                 self._record_destructive(target, op)
             return
@@ -77,7 +72,6 @@ class CheckpointStore:
             self._record(target, op, None, "created")
             self._created_paths.add(target)
             self._seen.add(target)
-        # delete of a missing path: no record; the tool will fail.
 
     def _record_destructive(self, target: str, op: str) -> None:
         if target in self._backups:
@@ -144,7 +138,6 @@ class CheckpointStore:
                 and record.get("op") not in DESTRUCTIVE_OPS
             ):
                 continue
-            # 不信任 manifest：路径重新归一化，备份路径必须在 base 内。
             relative = self._normalize(record.get("path", ""))
             full = os.path.join(self.cwd, relative)
             backup = record.get("backup")

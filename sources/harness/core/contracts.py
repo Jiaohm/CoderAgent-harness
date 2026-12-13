@@ -1,4 +1,4 @@
-"""v0.2 业务契约：任务、路由、工具调用、证据、验收结果。"""
+"""任务、路由、工具调用、证据、验收结果。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -44,7 +44,7 @@ class ApprovalStatus(str, Enum):
 
 
 class QueryUnderstanding(BaseModel):
-    """意图识别结果。LLM 输出和规则输出都落到这个模型上校验。"""
+    """意图识别结果。"""
 
     intent: Intent = Intent.OTHER
     order_id: Optional[str] = None
@@ -52,7 +52,7 @@ class QueryUnderstanding(BaseModel):
 
 
 class AgentSpec(BaseModel):
-    """能力注册表条目：路由只能在 handles 声明的意图里选它。"""
+    """能力注册表条目"""
 
     name: str
     description: str
@@ -60,13 +60,11 @@ class AgentSpec(BaseModel):
 
 
 class RouteDecision(QueryUnderstanding):
-    """规则/LLM/级联路由的统一输出；v0.3 换 Laya/JEV 时接口不变。"""
+    """规则/LLM/级联路由的统一输出"""
 
-    choice: Optional[str] = None  # 选中的 AgentSpec.name
-    # 原实现默认 1.0：规则从没赋值，却表现为“完全确定”，无法做阈值/弃权。
-    # 现在默认 0.0，由路由实现显式给出。
+    choice: Optional[str] = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    risk: Optional[RiskLevel] = None  # 预判风险；最终风险由 Supervisor 按证据复核
+    risk: Optional[RiskLevel] = None
     need_human: bool = False
     reason: str = ""
     source: str = "rules"
@@ -107,9 +105,6 @@ class Artifact(BaseModel):
 
 class Evidence(BaseModel):
     """一次任务的可审计证据。
-
-    原实现用裸 dict 在各角色和 Verifier 之间传，字段拼错只有运行时才报；
-    现在四种模式共用这一个结构，`model_dump()` 后仍可直接落库/写 trace。
     """
 
     logistics_result: Optional[Dict[str, Any]] = None
@@ -123,8 +118,6 @@ class Evidence(BaseModel):
 
 
 class VerificationResult(BaseModel):
-    """Verifier 的验收结果；passed=False 时任务失败并保留原因。"""
-
     passed: bool
     reasons: List[str] = Field(default_factory=list)
     evidence_ok: bool = True

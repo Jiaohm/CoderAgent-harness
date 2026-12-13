@@ -1,4 +1,4 @@
-"""D6：执行者 + 审查者。"""
+"""执行者 + 审查者。"""
 from __future__ import annotations
 
 import json

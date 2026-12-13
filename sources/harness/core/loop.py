@@ -1,12 +1,4 @@
-"""D1 线性历史 bash agent loop。
-
-流程：模型输出 bash 块 -> 执行 -> 结果作为 observation 追加 -> 继续。
-工具失败不抛异常，而是写进 observation 让模型自己换方案。
-
-原实现只有 bash 和 done 两种动作：
-- 纯对话也必须先调工具，否则无法结束；
-- done 不做任何校验，模型可以空口说"已删除"。
-现在增加 answer 通道，并在 done 时检查执行证据与确定结果。
+"""agent loop。
 """
 from __future__ import annotations
 
@@ -128,12 +120,6 @@ def _first_json_object(text: str) -> dict | None:
 
 
 def _parse_dsml_actions(text: str) -> list[str]:
-    """解析 DeepSeek 的 XML 风格 DSML，支持一次多个调用。
-
-    形态一：<invoke name="read"><parameter name="path">...  单个工具
-    形态二：<invoke name="tool"><parameter name="args">{json}</> 多个 args
-            + <parameter name="tool">list</>  批量工具调用
-    """
     invokes = list(_DSML_INVOKE_RE.finditer(text))
     actions: list[str] = []
     for position, invoke in enumerate(invokes):
@@ -176,7 +162,6 @@ def _parse_dsml_actions(text: str) -> list[str]:
                 json.dumps({"tool": name, "args": params}, ensure_ascii=False)
             )
         else:
-            # 裸 JSON 参数：<invoke name="move">{"source": ...}
             obj = _first_json_object(block)
             if obj:
                 actions.append(
@@ -220,9 +205,6 @@ _DSML_RESIDUE_RE = re.compile(
 
 def readable_result(reply_text: str, fallback: str) -> str:
     """模型常把表格/正文写在 done 块外，块内只留一句"完成"。
-
-    原实现只取块内文字，正文丢失；这里优先取代码块外的可读文本，
-    有 DSML 残渣时退回块内文字。
     """
     cleaned = _CODE_BLOCK_RE.sub("", reply_text).strip()
     if not cleaned or _DSML_RESIDUE_RE.search(cleaned):
@@ -231,18 +213,11 @@ def readable_result(reply_text: str, fallback: str) -> str:
 
 
 def _is_context_warning(text: str) -> bool:
-    """模型在上下文接近上限时会模仿系统提示，直接输出警告文本。"""
     lowered = text.lower()
     return "<system_warning>" in lowered or "context is low" in lowered
 
 
 def _embedded_tool_json(text: str) -> str | None:
-    """从任意文本里提取第一个带 tool/args 的 JSON 对象。
-
-    原实现只认 ```tool 代码块。DeepSeek 会输出自己的 DSML 标记
-    （<｜DSML｜ invoke ...> 包裹 JSON），整段被当纯文本走 answer 通道，
-    看起来"模型只会说不会做"。这里退一步：不管外包装，只认 JSON 结构。
-    """
     decoder = json.JSONDecoder()
     for index, char in enumerate(text[:4000]):
         if char != "{":
@@ -262,11 +237,7 @@ def _embedded_tool_json(text: str) -> str | None:
 
 def parse_actions(text: str) -> list[tuple[str, str]]:
     """返回动作列表；kind ∈ {done, tool, bash, answer}。
-    原实现只取第一个动作。模型经常一次输出多个 tool 块或 DSML 批量调用，
-    只执行第一个会让它以为全部完成，然后重复探索。
     """
-    # 原实现先找 done：模型同时输出 "```bash ... ``` + ```done ... ```" 时，
-    # 命令被整段丢弃，文件从没被删/写过。现在工具块优先，done 留到下一轮。
     tools = [match.group(1).strip() for match in TOOL_RE.finditer(text)]
     bashes = [match.group(1).strip() for match in BASH_RE.finditer(text)]
     if tools or bashes:
@@ -289,7 +260,6 @@ def parse_actions(text: str) -> list[tuple[str, str]]:
 
 
 def parse_action(text: str) -> tuple[str, str]:
-    """兼容旧调用：返回第一个动作。"""
     return parse_actions(text)[0]
 
 
@@ -322,8 +292,6 @@ class AgentLoop:
         self._started = 0.0
         self.observe = observe
         self.session = session
-        # 成本预算（max_tokens）与上下文窗口（context_window）是两回事：
-        # 前者限制累计 API 花费，后者决定何时压缩；混用会让小预算任务误触发压缩。
         self.context = context or ContextManager(llm, context_window)
         self.skills = skills
         self.mcp = mcp
@@ -335,10 +303,7 @@ class AgentLoop:
         state.max_tokens = self.max_tokens
         self._started = time.perf_counter()
         self._empty_streak = 0
-        # 能力询问（"你能…吗"）只回答，不执行；否则模型会把它当成任务去跑命令。
         capability_only = is_capability_question(state.task)
-        # 原实现每个任务完全独立：用户说"你都没删除啊"时模型看不到上一轮做了什么。
-        # D3：会话记忆由 SessionStore 提供；prior_context 仅作兼容保留。
         user_content = state.task
         if state.prior_context:
             user_content = (
@@ -347,7 +312,7 @@ class AgentLoop:
 
         history: List[dict] = []
         if self.session:
-            # 首次任务写 session_start（记 cwd）
+            # 首次任务写 session_start
             if not self.session.cwd():
                 self.session.append(
                     "system", "", kind="session_start", cwd=state.cwd
@@ -361,8 +326,6 @@ class AgentLoop:
                     f"[注意] 会话记录的工作目录是 {recorded}，"
                     f"当前是 {state.cwd}；历史仅作参考。\n\n{user_content}"
                 )
-            # 最近 60 条 message/summary
-            # 能力询问独立回答：把历史里的旧任务塞进来只会把模型带偏
             if not is_capability_question(state.task):
                 # 更早的内容看摘要，最近 2 轮看原文。但也仅限于当前会话！
                 history = self.session.summaries() + self.session.recent_messages(
@@ -415,13 +378,10 @@ class AgentLoop:
                 )
                 return self._finish(state, "failed", "token_budget_exceeded")
 
-            # D3：调用模型前先压缩，避免长任务把上下文撑爆。
-            # 三级压缩：剪枝 → LLM 摘要 → 强制截断；写
             try:
                 messages, summary = self.context.maybe_compress(messages, state)
             except ContextOverflow:
                 return self._finish(state, "failed", "context_overflow")
-            # 这就是 SessionStore.summaries() 里筛 kind == "summary" 的来源，闭环成立：
             # 本次压缩 → 写入 session 日志 → 下次任务构建历史时作为远期上下文读出。
             if summary and self.session:
                 self.session.append(
@@ -510,8 +470,6 @@ class AgentLoop:
                     return self._finish(state, "done", "capability_answer")
 
             if kind == "done":
-                # observe 模式本来就不执行，不能按"必须有证据"处理。
-                # 明确标注本次未执行，正常结束，避免干跑被卡成 failed。
                 if self.observe:
                     state.result = (
                         f"{readable_result(reply.text, content)}\n"
@@ -519,8 +477,7 @@ class AgentLoop:
                     )
                     return self._finish(state, "done", "observe_done")
 
-                # 原实现直接接受 done，模型可以一步不跑就宣布完成。
-                # 现在要求：需要写的任务真的有写操作，且有成功执行，最后过验收。
+                # 需要写的任务真的有写操作，且有成功执行，最后过验收。
                 if needs_write(state.task) and not state.wrote:
                     observation = (
                         "这个任务需要修改文件，但你还没有执行任何写操作。"
@@ -565,8 +522,6 @@ class AgentLoop:
                     self._notice(f"  [验收未通过] {reason}")
 
             elif kind == "answer":
-                # 原实现只检查"有没有成功步骤"，模型 list 一次就能用 answer 逃避写入。
-                # 现在先检查写意图，再检查执行意图。
                 if needs_write(state.task) and not state.wrote:
                     observation = (
                         "这个任务需要修改文件，但你还没有执行任何写操作。"
@@ -638,14 +593,12 @@ class AgentLoop:
 
         result = self.registry.call(name, args)
         if result.ok:
-            # 原实现把 read/list 也当作完成证据，模型读一次就敢说"已追加"。
-            # 这里单独记录"是否真的写过"，供 done 时校验。
             command = str(args.get("command", "")) if name == "bash" else ""
             if name in ("write", "append", "delete", "move") or (
                 name == "bash" and is_write_command(command)
             ):
                 state.wrote = True # 标记是否真的写过文件, 给 done 验收用
-        state.steps.append(      #  # 给"至少成功执行一次"门槛用
+        state.steps.append(      #  给"至少成功执行一次"门槛用
             Step(
                 index,
                 f"{name} {json.dumps(args, ensure_ascii=False)[:200]}",
@@ -704,7 +657,6 @@ class AgentLoop:
             if reply.prompt_tokens:
                 state.last_prompt_tokens = reply.prompt_tokens
             text = reply.text.strip()
-            # 收尾时模型仍可能输出上下文警告，别把它当成回答。
             if _is_context_warning(text):
                 state.result = f"{note}，模型未能给出有效总结。"
             else:
@@ -720,8 +672,6 @@ class AgentLoop:
     def _decode_action(kind: str, content: str):
         """把 bash / tool 动作统一成 (action, name, args)；action=None 表示格式错误。"""
         if kind == "bash":
-            # 模型偶尔会把 tool JSON 塞进 bash 块：bash {"command": "..."}
-            # 或 {"command": "..."}。先剥掉外层，再取 command。
             stripped = content.strip()
             if stripped.startswith("bash") and "{" in stripped:
                 stripped = stripped[4:].strip()
@@ -751,7 +701,6 @@ class AgentLoop:
         name = payload.get("tool") or payload.get("name")
         args = payload.get("args")
         if not isinstance(args, dict):
-            # 模型常把参数写在顶层：{"tool": "list", "path": "."}
             args = {
                 key: value
                 for key, value in payload.items()
@@ -766,14 +715,12 @@ class AgentLoop:
             print(text)
 
     def _notice(self, text: str) -> None:
-        # 默认紧凑模式下仍显示验收/拒绝等关键诊断，避免只剩 spinner。
         if self.verbose:
             print(text)
         elif self.display:
             print(style(text, "dim"))
 
     def _persist_memory(self, state: TaskState) -> None:
-        """只存显式"记住：X"，不自动摘要任务结果，避免记忆膨胀。"""
         match = re.search(
             r"(?:记住|以后都|请记住)[：:]\s*(.+)", state.task or ""
         )
@@ -793,7 +740,6 @@ class AgentLoop:
             pass
 
     def _maybe_summarize_session(self, state: TaskState) -> None:
-        """会话消息超过阈值时，把更早内容压成摘要写回 session。"""
         if not self.session:
             return
         records = [

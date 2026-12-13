@@ -1,8 +1,5 @@
 """
-v3 embedding 组件测试。
-
-默认**不加载真模型**（快、离线）；真实模型用例用环境变量开启：
-    MYMEM_TEST_REAL_EMBED=1 python -m unittest tests.test_embedding
+embedding 组件测试。
 """
 import os
 import sys
@@ -10,7 +7,7 @@ import unittest
 
 import numpy as np
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))  # Add project root to Python path
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from sources.harness.core.embedding import (Embedder, HashEmbedder, get_embedder,
                                reset_embedders)
 
@@ -32,7 +29,6 @@ class TestHashEmbedder(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(v, axis=1), [1.0, 1.0], atol=1e-6)
 
     def test_overlap_similarity(self):
-        """共享词越多越相似：咖啡句 > 无关句。"""
         q = self.embedder.encode_one("咖啡")
         close = self.embedder.encode_one("我爱喝咖啡")
         far = self.embedder.encode_one("今天天气不错")
@@ -66,7 +62,6 @@ class TestSingletonCache(unittest.TestCase):
         self.assertIsNot(first, get_embedder())
 
     def test_construction_does_not_load_model(self):
-        """构造 Embedder 不得触发加载（懒加载是 app 启动零成本的前提）。"""
         embedder = Embedder("BAAI/不存在的模型-仅用于验证不加载")
         self.assertFalse(embedder.is_loaded)
         self.assertEqual(embedder.dim, 0)
@@ -75,7 +70,7 @@ class TestSingletonCache(unittest.TestCase):
 @unittest.skipUnless(os.getenv("MYMEM_TEST_REAL_EMBED") == "1",
                      "需要本地 bge 缓存；设 MYMEM_TEST_REAL_EMBED=1 开启")
 class TestRealEmbedder(unittest.TestCase):
-    """真实模型（bge-small-zh-v1.5）冒烟：形状/归一化/语义排序。"""
+    """真实模型（bge-small-zh-v1.5）"""
 
     @classmethod
     def setUpClass(cls):
@@ -88,7 +83,6 @@ class TestRealEmbedder(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(v, axis=1), [1.0, 1.0], atol=1e-5)
 
     def test_semantic_ranking(self):
-        """v3 的核心假设：字面无交集也能语义召回（v2 bigram 的盲区）。"""
         q = self.embedder.encode_one("我喜欢喝什么", is_query=True)
         docs = ["我爱喝咖啡", "今天天气不错", "帮我写一个快速排序"]
         sims = self.embedder.encode(docs) @ q

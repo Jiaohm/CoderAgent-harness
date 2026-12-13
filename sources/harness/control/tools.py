@@ -1,10 +1,4 @@
-"""无状态 bash 工具。
 
-为什么每次调用都开新进程、不维持持久 shell：
-1) 命令之间没有隐藏状态，失败可归因；
-2) 换 docker exec 即可沙箱化（mini-swe-agent 的做法）；
-3) 超时可以直接杀掉整个进程组。
-"""
 from __future__ import annotations
 
 import fnmatch
@@ -21,8 +15,6 @@ from sources.harness.control.checkpoint import CheckpointError
 from sources.harness.control.scope import ScopeDecision
 from sources.harness.core.verify import is_write_command
 
-# 原实现 8000：一次 `ls -la` 就把几千 token 灌进上下文，截断位置还随机。
-# 现在压到 2000，并在截断处明确告诉模型怎么缩小范围。
 MAX_OUTPUT = 2000
 
 
@@ -43,7 +35,7 @@ _MCP_WRITE_HINTS = (
 
 
 def is_side_effecting_call(name: str, args: dict | None = None) -> bool:
-    """任何会改变工作区的工具调用。审查者触发条件只认这个函数。"""
+    """任何会改变工作区的工具调用。"""
     args = args or {}
     if name in WRITE_TOOLS:
         return True
@@ -61,30 +53,21 @@ class BashTool:
         self.cwd = cwd
         self.timeout = timeout
         self.bash = _find_bash()
-        # 找到 bash 不等于跑得起来：受限环境（沙箱、杀软）会拦 msys 的共享内存，
-        # 一启动就 fatal error。先探一次，跑不起来就退回系统 shell。
         if self.bash and not _bash_works(self.bash, cwd):
             self.bash = None
 
     def run(self, command: str) -> ToolResult:
         start = time.perf_counter()
-        # 原实现：_args 与 _use_shell 各自判断一次，且 shutil.which("bash")
-        # 在 Windows 上会命中 System32\bash.exe（WSL 转发器），WSL 未装发行版时
-        # 命令直接失败。现在只解析一次，并优先 Git Bash。
         args = self._args(command)
         try:
-            # 取字节再自己解码：不同 shell 的输出编码不同（Git Bash 是 UTF-8，
-            # cmd 是 ANSI 代码页 GBK），写死 encoding="utf-8" 会把中文变成 �。
-            # 起新进程执行
             proc = subprocess.run(
                 args,
                 shell=not isinstance(args, list),
                 cwd=self.cwd,
-                capture_output=True,    # 它返回的是 bytes，所以下一行必须 _decode
+                capture_output=True,
                 timeout=self.timeout,
             )
             ok = proc.returncode == 0
-            # _decode 按「UTF-8 严格 → 本地代码页 → GBK → 替换符兜底」的顺序解码
             output = _decode(proc.stdout) + _decode(proc.stderr)
             exit_code = proc.returncode
         except subprocess.TimeoutExpired as exc:
@@ -102,8 +85,6 @@ class BashTool:
         )
 
     def _args(self, command: str):
-        # 原实现：直接用 shutil.which("bash")，Windows 会命中 WSL 转发器。
-        # 现在先找 Git Bash，再退回非 System32 的 bash，最后退回 shell=True。
         if self.bash:
             return [self.bash, "-c", command]
         return command
@@ -136,9 +117,6 @@ _GIT_BASH_CANDIDATES = (
 
 
 def _find_bash() -> str | None:
-    # 优先 Git Bash：它输出 UTF-8，且命令语义与 Linux 一致。
-    # 原实现只认 Program Files 下两个固定路径，Git 装到非默认盘（如 D:\soft\Git）
-    # 时找不到，于是退回 cmd.exe，命令输出按 GBK 编码被当成 UTF-8 解码，中文全成 �。
     env = os.environ.get("GIT_BASH")
     if env and os.path.isfile(env):
         return env
@@ -157,7 +135,6 @@ def _find_bash() -> str | None:
 
 
 def _bash_from_git() -> str | None:
-    """从 PATH 里的 git.exe 反推 Git 安装目录，再定位其 bash.exe。"""
     git = shutil.which("git")
     if not git:
         return None
@@ -170,10 +147,6 @@ def _bash_from_git() -> str | None:
 
 
 def _decode(raw: bytes | None) -> str:
-    """先按 UTF-8 严格解码，失败再按本地 ANSI 代码页（中文 Windows 为 GBK）。
-
-    反过来不行：GBK 解码几乎不会失败，会先把真正的 UTF-8 中文解成乱码。
-    """
     if not raw:
         return ""
     candidates = ["utf-8", locale.getpreferredencoding(False), "gbk", "cp936"]
@@ -216,7 +189,7 @@ _SKIP_DIRS = {
 
 
 class FileTools:
-    """结构化文件工具：输出有上限、路径受 Gate 约束，避免 ls -la 刷屏。"""
+    """结构化文件工具"""
 
     def __init__(self, cwd: str, gate):
         self.cwd = cwd
@@ -421,9 +394,6 @@ class ToolRegistry:
         # ToolResult(ok, output, exit_code, latency_ms, blocked)
         start = time.perf_counter()
         args = args or {}
-        # 审查者只读：所有 bash、所有 MCP 工具和副作用工具在进入 Gate 前就拒绝。
-        # MCP 工具名不是可靠的权限信号（exec/run/apply_patch 都可能写文件），
-        # 所以只读模式默认拒绝全部 mcp__，不靠名字黑名单。
         if self.read_only and (
             name == "bash"
             or name.startswith("mcp__")
@@ -431,7 +401,6 @@ class ToolRegistry:
         ):
             return ToolResult(False, f"[read-only] {name} 被禁用", -1, 0, True)
         if self.scope:
-            # 原实现只检查 delete/move，模型可用 bash mv/rm 绕过；这里一并检查。
             if name == "bash" and hasattr(self.scope, "decide_bash"):
                 decision = self.scope.decide_bash(
                     str(args.get("command", ""))
@@ -544,8 +513,6 @@ class ToolRegistry:
             return ToolResult(False, f"MCP 调用失败：{exc}", 1, 0)
 
     def _check_mcp_paths(self, args: dict):
-        # MCP 工具的参数名不统一：path / source / destination 都可能。
-        # 只检查看起来是路径的键，content 这类正文不误判。
         markers = ("path", "file", "dir", "source", "dest", "target")
         for key, value in (args or {}).items():
             if not isinstance(value, str):

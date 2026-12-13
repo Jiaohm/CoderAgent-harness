@@ -78,7 +78,7 @@ class TaskScope:
         return decision.allowed, decision.reason
 
     def decide_bash(self, command: str) -> ScopeDecision:
-        """bash 里的 rm/mv 也走同一套范围检查，堵住绕过 delete/move 的路。"""
+        """bash 里的 rm/mv 也走同一套范围检查，堵住绕过 delete/move 的情况。"""
         for segment in re.split(r"&&|\|\||[;|]", str(command or "")):
             segment = segment.strip()
             if not segment:
@@ -156,7 +156,5 @@ class TaskScope:
         else:
             return
         target = self._normalize(str(raw))
-        # 只有 baseline 里不存在的新文件才算“本任务创建”。
-        # 否则先 write 覆盖 baseline 文件、再 delete 就能绕过保护。
         if target and target not in self.baseline:
             self.created.add(target)
