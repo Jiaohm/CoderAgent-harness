@@ -11,6 +11,7 @@ dependencies = [
     "pg8000>=1.31.5",
     "pydantic>=2.10.6",
     "python-dotenv>=1.0.0",
+    "rich>=14.0.0",
     "uvicorn>=0.34.0",
 ]
 

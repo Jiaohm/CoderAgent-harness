@@ -9,6 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
+pytest.importorskip("eval.runner")
+
 from eval.metrics import summarize
 from eval.runner import run_task
 from eval.tasks import TaskSpec

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sources.harness.control.checkpoint import CheckpointError
+from sources.harness.control.scope import ScopeDecision
 from sources.harness.core.verify import is_write_command
 
 # 原实现 8000：一次 `ls -la` 就把几千 token 灌进上下文，截断位置还随机。
@@ -403,6 +404,7 @@ class ToolRegistry:
         read_only: bool = False,
         scope=None,
         checkpoint=None,
+        confirm=None,
     ):
         self.bash = bash
         self.files = files
@@ -412,6 +414,7 @@ class ToolRegistry:
         self.read_only = read_only
         self.scope = scope
         self.checkpoint = checkpoint
+        self.confirm = confirm
 
     def call(self, name: str, args: dict) -> ToolResult:
         # 按名字分发到七类实现，统一返回
@@ -428,9 +431,32 @@ class ToolRegistry:
         ):
             return ToolResult(False, f"[read-only] {name} 被禁用", -1, 0, True)
         if self.scope:
-            allowed, reason = self.scope.check(name, args)
-            if not allowed:
-                return ToolResult(False, f"[scope] {reason}", -1, 0, True)
+            # 原实现只检查 delete/move，模型可用 bash mv/rm 绕过；这里一并检查。
+            if name == "bash" and hasattr(self.scope, "decide_bash"):
+                decision = self.scope.decide_bash(
+                    str(args.get("command", ""))
+                )
+            elif hasattr(self.scope, "decide"):
+                decision = self.scope.decide(name, args)
+            else:
+                allowed, reason = self.scope.check(name, args)
+                decision = ScopeDecision(allowed, reason)
+            if not decision.allowed:
+                if decision.requires_confirmation and self.confirm:
+                    if self.confirm(name, args, decision.reason):
+                        pass
+                    else:
+                        return ToolResult(
+                            False,
+                            f"[scope] 用户拒绝：{decision.reason}",
+                            -1,
+                            0,
+                            True,
+                        )
+                else:
+                    return ToolResult(
+                        False, f"[scope] {decision.reason}", -1, 0, True
+                    )
         if self.checkpoint and name in (
             "delete", "move", "write", "append"
         ):
@@ -540,6 +566,7 @@ def build_registry(
     read_only: bool = False,
     scope=None,
     checkpoint=None,
+    confirm=None,
 ) -> ToolRegistry:
     from sources.harness.control.gate import Gate
 
@@ -553,4 +580,5 @@ def build_registry(
         read_only=read_only,
         scope=scope,
         checkpoint=checkpoint,
+        confirm=confirm,
     )

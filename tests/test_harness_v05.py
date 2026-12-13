@@ -137,6 +137,44 @@ class TestTaskScope(unittest.TestCase):
             "demo2.txt", extract_paths("创建 demo2.txt 并写入 hello")
         )
 
+    def test_bash_rm_protected_path_blocked(self):
+        ok, reason = self.scope.check_bash("rm keep.txt")
+        self.assertFalse(ok)
+        self.assertIn("任务开始前", reason)
+
+    def test_bash_rm_named_path_allowed(self):
+        ok, _ = self.scope.check_bash("rm target.txt")
+        self.assertTrue(ok)
+
+    def test_bash_mv_protected_path_blocked(self):
+        ok, _ = self.scope.check_bash("mv keep.txt keep.bak")
+        self.assertFalse(ok)
+
+    def test_bash_mv_named_path_allowed(self):
+        ok, _ = self.scope.check_bash("mv target.txt moved.txt")
+        self.assertTrue(ok)
+
+    def test_bash_non_destructive_allowed(self):
+        ok, _ = self.scope.check_bash("echo hello && ls")
+        self.assertTrue(ok)
+
+    def test_baseline_delete_requires_confirmation(self):
+        decision = self.scope.decide("delete", {"path": "keep.txt"})
+        self.assertFalse(decision.allowed)
+        self.assertTrue(decision.requires_confirmation)
+
+    def test_bash_rm_requires_confirmation(self):
+        decision = self.scope.decide_bash("rm keep.txt")
+        self.assertFalse(decision.allowed)
+        self.assertTrue(decision.requires_confirmation)
+
+    def test_external_new_file_hard_denied(self):
+        with open(os.path.join(self.cwd, "external.txt"), "w", encoding="utf-8") as file:
+            file.write("x")
+        decision = self.scope.decide("delete", {"path": "external.txt"})
+        self.assertFalse(decision.allowed)
+        self.assertFalse(decision.requires_confirmation)
+
 
 class TestRegistryScope(unittest.TestCase):
     def setUp(self):
@@ -172,6 +210,47 @@ class TestRegistryScope(unittest.TestCase):
             self.registry.call("delete", {"path": "new.txt"}).ok
         )
 
+    def test_bash_rm_blocked_by_scope(self):
+        result = self.registry.call("bash", {"command": "rm keep.txt"})
+        self.assertFalse(result.ok)
+        self.assertTrue(result.blocked)
+        self.assertIn("[scope]", result.output)
+
+    def test_bash_mv_blocked_by_scope(self):
+        result = self.registry.call(
+            "bash", {"command": "mv keep.txt keep.bak"}
+        )
+        self.assertFalse(result.ok)
+        self.assertTrue(result.blocked)
+        self.assertIn("[scope]", result.output)
+
+    def test_delete_confirmed_by_callback(self):
+        calls = []
+        registry = build_registry(
+            self.cwd,
+            scope=self.scope,
+            confirm=lambda name, args, reason: calls.append(
+                (name, args, reason)
+            )
+            or True,
+        )
+        result = registry.call("delete", {"path": "keep.txt"})
+        self.assertTrue(result.ok)
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, "keep.txt")))
+        self.assertEqual(calls[0][0], "delete")
+
+    def test_delete_denied_by_callback(self):
+        registry = build_registry(
+            self.cwd,
+            scope=self.scope,
+            confirm=lambda name, args, reason: False,
+        )
+        result = registry.call("delete", {"path": "keep.txt"})
+        self.assertFalse(result.ok)
+        self.assertTrue(result.blocked)
+        self.assertIn("用户拒绝", result.output)
+        self.assertTrue(os.path.exists(os.path.join(self.cwd, "keep.txt")))
+
     def test_prompts_have_scope_rule(self):
         self.assertIn("不要删除或修改与当前任务无关的文件", SYSTEM_PROMPT)
         self.assertIn("不要要求执行者删除任务范围外", REVIEW_SYSTEM_PROMPT)
@@ -183,7 +262,16 @@ class TestCliLock(unittest.TestCase):
             lock = WorkspaceLock(cwd, timeout=0)
             lock.acquire()
             try:
-                env = {**os.environ, "PYTHONPATH": PROJECT_ROOT}
+                session_dir = os.path.join(cwd, "sessions")
+                os.makedirs(session_dir, exist_ok=True)
+                latest_path = os.path.join(session_dir, "latest")
+                with open(latest_path, "w", encoding="utf-8") as file:
+                    file.write("prev")
+                env = {
+                    **os.environ,
+                    "PYTHONPATH": PROJECT_ROOT,
+                    "HARNESS_SESSION_DIR": session_dir,
+                }
                 child = subprocess.run(
                     [
                         sys.executable,
@@ -211,6 +299,8 @@ class TestCliLock(unittest.TestCase):
                 self.assertIn(
                     "另一个终端", child.stdout + child.stderr
                 )
+                with open(latest_path, encoding="utf-8") as file:
+                    self.assertEqual(file.read(), "prev")
             finally:
                 lock.release()
 

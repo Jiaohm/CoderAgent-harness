@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import List
 
 from sources.harness.core.context import ContextManager, ContextOverflow
@@ -20,6 +21,13 @@ from sources.harness.core.llm import LLM
 from sources.harness.memory.service import EXTRACT_KINDS
 from sources.harness.core.models import Step, TaskState
 from sources.harness.control.tools import ToolRegistry
+from sources.harness.session.console import (
+    Spinner,
+    print_markdown,
+    render_finish,
+    render_tool_call,
+    style,
+)
 from sources.harness.core.verify import (
     is_capability_question,
     is_write_command,
@@ -302,6 +310,7 @@ class AgentLoop:
         mcp=None,
         memory=None,
         memory_extract: bool = True,
+        display: bool = False,
     ):
         self.llm = llm
         self.registry = registry
@@ -309,6 +318,8 @@ class AgentLoop:
         self.max_steps = max_steps
         self.max_tokens = max_tokens
         self.verbose = verbose
+        self.display = display
+        self._started = 0.0
         self.observe = observe
         self.session = session
         # 成本预算（max_tokens）与上下文窗口（context_window）是两回事：
@@ -322,6 +333,7 @@ class AgentLoop:
     def run(self, state: TaskState) -> TaskState:
         state.max_steps = self.max_steps
         state.max_tokens = self.max_tokens
+        self._started = time.perf_counter()
         self._empty_streak = 0
         # 能力询问（"你能…吗"）只回答，不执行；否则模型会把它当成任务去跑命令。
         capability_only = is_capability_question(state.task)
@@ -374,10 +386,14 @@ class AgentLoop:
                 system_prompt += (
                     "\n\n可用 MCP 工具（调用时用全名，参数按 schema）：\n" + table
                 )
-        # 长期记忆
-        if self.memory:
+        # 长期记忆；能力询问只需要回答，跳过检索，避免首次加载向量模型卡住。
+        if self.memory and not capability_only:
             try:
-                items = self.memory.retrieve(state.task, top_k=3)
+                if self.display:
+                    with Spinner("Thinking"):
+                        items = self.memory.retrieve(state.task, top_k=3)
+                else:
+                    items = self.memory.retrieve(state.task, top_k=3)
                 # 不超过300字符
                 block = self.memory.format(items)
             except Exception:
@@ -445,7 +461,7 @@ class AgentLoop:
                         ),
                     }
                 )
-                self._say("  [上下文警告，强制压缩]")
+                self._notice("  [上下文警告，强制压缩]")
                 # 中断当前轮，要求重新描述
                 continue
 
@@ -478,7 +494,6 @@ class AgentLoop:
                         "capability_blocked",
                         {"index": index, "kind": kind},
                     )
-                    self._say("  [能力询问：只回答，不执行]")
                     messages.append(
                         {"role": "assistant", "content": reply.text}
                     )
@@ -515,7 +530,7 @@ class AgentLoop:
                     self.trace.write(
                         "done_rejected", {"index": index, "reason": "no_write"}
                     )
-                    self._say("  [没有写操作，拒绝完成]")
+                    self._notice("  [没有写操作，拒绝完成]")
                 elif not any(step.ok for step in state.steps): # 保证至少成功执行过一次
                     self._empty_streak += 1
                     if self._empty_streak >= 2:
@@ -537,7 +552,7 @@ class AgentLoop:
                             "streak": self._empty_streak,
                         },
                     )
-                    self._say(f"  [空口完成被拒绝 x{self._empty_streak}]")
+                    self._notice(f"  [空口完成被拒绝 x{self._empty_streak}]")
                 else:
                     passed, reason = verify_done(state, state.task)
                     if passed:
@@ -547,7 +562,7 @@ class AgentLoop:
                     self.trace.write(
                         "done_rejected", {"index": index, "reason": reason}
                     )
-                    self._say(f"  [验收未通过] {reason}")
+                    self._notice(f"  [验收未通过] {reason}")
 
             elif kind == "answer":
                 # 原实现只检查"有没有成功步骤"，模型 list 一次就能用 answer 逃避写入。
@@ -562,7 +577,7 @@ class AgentLoop:
                         "answer_rejected",
                         {"index": index, "reason": "no_write"},
                     )
-                    self._say("  [没有写操作，拒绝回答]")
+                    self._notice("  [没有写操作，拒绝回答]")
                 elif needs_action(state.task) and not any(
                     step.ok for step in state.steps
                 ):
@@ -574,7 +589,7 @@ class AgentLoop:
                         "answer_rejected",
                         {"index": index, "reason": "action_required"},
                     )
-                    self._say("  [执行类任务不接受纯回答]")
+                    self._notice("  [执行类任务不接受纯回答]")
                 else:
                     state.result = readable_result(reply.text, content)
                     return self._finish(state, "done", "answer")
@@ -607,7 +622,7 @@ class AgentLoop:
     ) -> str:
         action, name, args = self._decode_action(kind, content)
         if action is None:
-            self._say("  [工具调用格式错误]")
+            self._notice("  [工具调用格式错误]")
             return name
         if self.observe:
             observation = (
@@ -618,7 +633,7 @@ class AgentLoop:
                 "observe_skip",
                 {"index": index, "tool": name, "args": args},
             )
-            self._say(f"  [observe] 跳过 {name}")
+            self._notice(f"  [observe] 跳过 {name}")
             return observation
 
         result = self.registry.call(name, args)
@@ -652,12 +667,25 @@ class AgentLoop:
                 "output": result.output[:1000],
             },
         )
-        shown = result.output.strip()[:800] or "(无输出)"
-        self._say(
-            f"  $ {name} {json.dumps(args, ensure_ascii=False)[:120]}\n"
-            f"  exit={result.exit_code}  {result.latency_ms}ms\n"
-            f"  {shown.replace(chr(10), chr(10) + '  ')}"
-        )
+        if self.display:
+            print(
+                render_tool_call(
+                    name,
+                    args,
+                    result.ok,
+                    result.exit_code,
+                    result.latency_ms,
+                    result.output,
+                    verbose=self.verbose,
+                )
+            )
+        elif self.verbose:
+            shown = result.output.strip()[:800] or "(无输出)"
+            self._say(
+                f"  $ {name} {json.dumps(args, ensure_ascii=False)[:120]}\n"
+                f"  exit={result.exit_code}  {result.latency_ms}ms\n"
+                f"  {shown.replace(chr(10), chr(10) + '  ')}"
+            )
         return f"exit_code={result.exit_code}\n{result.output}"
 
     def _closing_answer(self, messages: list[dict], state: TaskState, note: str) -> None:
@@ -736,6 +764,13 @@ class AgentLoop:
     def _say(self, text: str) -> None:
         if self.verbose:
             print(text)
+
+    def _notice(self, text: str) -> None:
+        # 默认紧凑模式下仍显示验收/拒绝等关键诊断，避免只剩 spinner。
+        if self.verbose:
+            print(text)
+        elif self.display:
+            print(style(text, "dim"))
 
     def _persist_memory(self, state: TaskState) -> None:
         """只存显式"记住：X"，不自动摘要任务结果，避免记忆膨胀。"""
@@ -882,12 +917,30 @@ class AgentLoop:
                 reason=reason,
                 tokens=state.tokens,
             )
-        self._say(
-            f"\n[finished] {status} ({reason})  "
-            f"steps={len(state.steps)}  tokens={state.tokens}"
-        )
-        if state.result:
-            self._say(f"[result] {state.result}")
+        if self.display:
+            elapsed_ms = (
+                int((time.perf_counter() - self._started) * 1000)
+                if self._started
+                else 0
+            )
+            print(
+                render_finish(
+                    status,
+                    len(state.steps),
+                    state.tokens,
+                    elapsed_ms,
+                    reason=reason,
+                )
+            )
+            if state.result:
+                print_markdown(state.result)
+        elif self.verbose:
+            self._say(
+                f"\n[finished] {status} ({reason})  "
+                f"steps={len(state.steps)}  tokens={state.tokens}"
+            )
+            if state.result:
+                self._say(f"[result] {state.result}")
         self.trace.write(
             "task_finished",
             {

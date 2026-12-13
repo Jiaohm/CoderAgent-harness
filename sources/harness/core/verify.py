@@ -7,8 +7,10 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 from typing import Optional, Tuple
 
 # 只有"操作动词 + 操作对象"才判为执行类，避免"解释一下 git"被误判。
@@ -146,6 +148,95 @@ def _targets(cwd: str, path: str) -> list[str]:
     return hits or [os.path.join(cwd, path)]
 
 
+def _deleted_something(state) -> bool:
+    """任务没写路径时，用成功的 delete / bash rm 步骤作为已确认删除的证据。"""
+    for step in getattr(state, "steps", []):
+        if not getattr(step, "ok", False):
+            continue
+        action = getattr(step, "action", "")
+        name, _, payload = action.partition(" ")
+        if name == "delete":
+            return True
+        if name != "bash":
+            continue
+        try:
+            args = json.loads(payload)
+            command = str(args.get("command", ""))
+            for segment in re.split(r"&&|\|\||[;|]", command):
+                parts = shlex.split(segment, posix=True)
+                while parts and (
+                    parts[0] == "sudo"
+                    or ("=" in parts[0] and not parts[0].startswith("-"))
+                ):
+                    parts = parts[1:]
+                if parts and os.path.basename(parts[0]) == "rm":
+                    if any(
+                        not item.startswith("-") for item in parts[1:]
+                    ):
+                        return True
+        except (ValueError, json.JSONDecodeError):
+            continue
+    return False
+
+
+def _moved_away(state, targets: list[str]) -> Optional[str]:
+    """检查本任务是否把目标 move/mv 到了另一个仍存在的路径。"""
+    target_set = {
+        os.path.normcase(os.path.realpath(target)) for target in targets
+    }
+
+    def absolute(path: str) -> str:
+        return (
+            path
+            if os.path.isabs(path)
+            else os.path.join(state.cwd, path)
+        )
+
+    for step in getattr(state, "steps", []):
+        action = getattr(step, "action", "")
+        name, _, payload = action.partition(" ")
+        try:
+            args = json.loads(payload)
+        except Exception:
+            continue
+        pairs = []
+        if name == "move":
+            pairs.append(
+                (args.get("source", ""), args.get("destination", ""))
+            )
+        elif name == "bash":
+            command = str(args.get("command", ""))
+            try:
+                for segment in re.split(r"&&|\|\||[;|]", command):
+                    parts = shlex.split(segment, posix=True)
+                    while parts and (
+                        parts[0] == "sudo"
+                        or ("=" in parts[0] and not parts[0].startswith("-"))
+                    ):
+                        parts = parts[1:]
+                    if parts and os.path.basename(parts[0]) == "mv":
+                        values = [
+                            item
+                            for item in parts[1:]
+                            if not item.startswith("-")
+                        ]
+                        if len(values) >= 2:
+                            pairs.extend(
+                                (source, values[-1])
+                                for source in values[:-1]
+                            )
+            except ValueError:
+                continue
+        for source, destination in pairs:
+            if not source or not destination:
+                continue
+            src = os.path.normcase(os.path.realpath(absolute(source)))
+            dst = absolute(destination)
+            if src in target_set and os.path.exists(dst):
+                return dst
+    return None
+
+
 def verify_done(state, task: str) -> Tuple[bool, str]:
     """返回 (是否通过, 原因)。只校验能确定的目标，避免误杀。
     防止模型说“已删”但没删
@@ -153,12 +244,21 @@ def verify_done(state, task: str) -> Tuple[bool, str]:
     """
     path = extract_path(task)
     if not path:
+        # 删除意图但没有明确路径：只有成功的删除步骤（含人工确认后的
+        # delete / bash rm）才能作为证据，否则不能直接放行。
+        if _DELETE_RE.search(task):
+            if _deleted_something(state):
+                return True, ""
+            return False, "任务未指明要删除的具体文件，无法确认删除"
         return True, ""
     targets = _targets(state.cwd, path)
     if _DELETE_RE.search(task):
         alive = [target for target in targets if os.path.exists(target)]
         if alive:
             return False, f"目标仍然存在：{alive[0]}"
+        moved = _moved_away(state, targets)
+        if moved:
+            return False, f"目标被移动/重命名，未真正删除：{moved}"
     if _CREATE_RE.search(task):
         if not any(os.path.exists(target) for target in targets):
             return False, f"目标不存在：{targets[0]}"

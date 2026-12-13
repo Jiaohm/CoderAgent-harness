@@ -43,12 +43,31 @@ class TestSessionStore(unittest.TestCase):
 
     def test_latest_session(self):
         first = SessionStore("s1", base_dir=self.base)
+        first.append("user", "任务 A")
         first.touch_latest()
         second = SessionStore("s2", base_dir=self.base)
+        second.append("user", "任务 B")
         second.touch_latest()
         self.assertEqual(SessionStore.latest_id(self.base), "s2")
         reopened = SessionStore.open_latest(self.base)
         self.assertEqual(reopened.session_id, "s2")
+
+    def test_open_latest_falls_back_to_valid_file(self):
+        valid = SessionStore("s_valid", base_dir=self.base)
+        valid.append("user", "任务 A")
+        with open(
+            os.path.join(self.base, "latest"), "w", encoding="utf-8"
+        ) as file:
+            file.write("missing")
+        reopened = SessionStore.open_latest(self.base)
+        self.assertEqual(reopened.session_id, "s_valid")
+
+    def test_open_latest_without_any_file_returns_none(self):
+        with open(
+            os.path.join(self.base, "latest"), "w", encoding="utf-8"
+        ) as file:
+            file.write("missing")
+        self.assertIsNone(SessionStore.open_latest(self.base))
 
     def test_cwd_roundtrip(self):
         session = SessionStore("s1", base_dir=self.base)

@@ -16,7 +16,10 @@ import os
 import uuid
 from datetime import datetime
 
-SESSION_DIR = os.path.join(".agent-data", "sessions", "harness")
+SESSION_DIR = os.environ.get(
+    "HARNESS_SESSION_DIR",
+    os.path.join(".agent-data", "sessions", "harness"),
+)
 
 
 def new_session_id() -> str:
@@ -158,5 +161,19 @@ class SessionStore:
         session_id = cls.latest_id(base_dir)
         if not session_id:
             return None
-        # 拿到id 后构造 SessionStore，self.path 指向 {session_id}.jsonl
-        return cls(session_id, base_dir)
+        # latest 可能指向未落盘的空会话（例如锁冲突提前退出）；
+        # 此时回退到最近一个真实存在的 session，而不是直接新建。
+        if os.path.exists(
+            os.path.join(base_dir, f"{session_id}.jsonl")
+        ):
+            return cls(session_id, base_dir)
+        candidates = []
+        for name in os.listdir(base_dir):
+            if name.startswith("s_") and name.endswith(".jsonl"):
+                path = os.path.join(base_dir, name)
+                candidates.append(
+                    (os.path.getmtime(path), name[: -len(".jsonl")])
+                )
+        if candidates:
+            return cls(max(candidates)[1], base_dir)
+        return None

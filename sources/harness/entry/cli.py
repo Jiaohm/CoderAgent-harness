@@ -8,12 +8,18 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import sys
 import uuid
 
 from sources.harness.core.embedding import get_embedder
 from sources.harness.control.checkpoint import CheckpointStore
-from sources.harness.session.console import configure_console
+from sources.harness.session.console import (
+    ProgressLLM,
+    configure_console,
+    style,
+)
 from sources.harness.core.llm import DeepSeekLLM, FakeLLM
 from sources.harness.control.lock import WorkspaceBusy, WorkspaceLock
 from sources.harness.memory.service import build_memory_service
@@ -33,6 +39,71 @@ DRY_RUN_REPLIES = [
 ]
 
 EXIT_WORDS = {"exit", "quit", "q", "退出"}
+
+
+def _display_path(path: str) -> str:
+    """把绝对路径转成相对当前目录的显示路径；失败时原样返回。"""
+    try:
+        return os.path.relpath(path, os.getcwd())
+    except ValueError:
+        return path
+
+
+def _display_trace(path: str) -> str:
+    return os.path.basename(path)
+
+
+class ApprovalPolicy:
+    """交互式人工确认；非 TTY 默认拒绝，避免后台任务卡住。"""
+
+    def __init__(self):
+        self._always: set[str] = set()
+
+    @staticmethod
+    def _signature(name: str, args: dict) -> str:
+        return f"{name}:{json.dumps(args, ensure_ascii=False, sort_keys=True)}"
+
+    def ask(self, name: str, args: dict, reason: str) -> bool:
+        signature = self._signature(name, args)
+        if signature in self._always:
+            return True
+        if not sys.stdin.isatty():
+            return False
+        print(style("⚠ 需要确认", "yellow"))
+        print(f"  工具: {name}")
+        detail = (
+            str(args.get("command", ""))
+            if name == "bash"
+            else json.dumps(args, ensure_ascii=False)
+        )
+        if detail:
+            print(f"  参数: {detail}")
+        print(f"  原因: {reason}")
+        try:
+            answer = input("允许执行？[y/N/a] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        if answer in ("a", "always"):
+            self._always.add(signature)
+            return True
+        return answer in ("y", "yes", "是")
+
+
+def _make_confirm(trace, policy: ApprovalPolicy):
+    def confirm(name: str, args: dict, reason: str) -> bool:
+        trace.write(
+            "approval_required",
+            {"tool": name, "args": args, "reason": reason},
+        )
+        approved = policy.ask(name, args, reason)
+        trace.write(
+            "approval_decision",
+            {"tool": name, "args": args, "approved": approved},
+        )
+        return approved
+
+    return confirm
 
 
 def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
@@ -59,6 +130,8 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
         print(f"错误：{exc}")
         raise SystemExit(2)
 
+    # 拿到锁、真正开始任务后才更新 latest；锁冲突/提前退出不应污染会话指针。
+    runtime["session"].touch_latest()
     task_id = "hz_" + uuid.uuid4().hex[:12]
     trace = TraceWriter(
         task_id, trace_dir=os.path.join(".agent-data", "traces", "harness")
@@ -67,9 +140,13 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
     checkpoint = CheckpointStore(cwd, task_id)
     runtime["registry"].scope = scope
     runtime["registry"].checkpoint = checkpoint
+    approval = runtime.get("approval")
+    if approval:
+        runtime["registry"].confirm = _make_confirm(trace, approval)
     try:
         state = TaskState(task_id=task_id, task=task, cwd=cwd)
-        llm = runtime["make_llm"]()
+        base_llm = runtime["make_llm"]()
+        llm = ProgressLLM(base_llm)
         executor = AgentLoop(
             llm,
             runtime["registry"],
@@ -77,8 +154,9 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
             max_steps=args.max_steps,
             # 新增：把 --context-window 透传给 AgentLoop；不传时与原实现等价（默认 60000）。
             context_window=args.context_window,
-            # 原 cli 默认 False、原 repl 默认 True；合并后交互模式保持 repl 的实时输出。
-            verbose=args.verbose or interactive,
+            # --verbose 只控制工具输出是否全量；默认由 display 渲染紧凑进度。
+            verbose=args.verbose,
+            display=True,
             observe=args.observe,
             session=runtime["session"],
             skills=runtime["skills"],
@@ -90,7 +168,11 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
         if args.review:
             # 审查者只给 read/list/search；MCP server 可能暴露 exec/apply_patch
             # 这类名字看不出写操作的工具，所以不把 MCP 传给审查者。
-            reviewer = Reviewer(llm, runtime["review_registry"], trace)
+            reviewer = Reviewer(
+                ProgressLLM(base_llm, "Reviewing"),
+                runtime["review_registry"],
+                trace,
+            )
             runner = DualAgentRunner(
                 executor, reviewer, trace, max_rounds=args.review_max_rounds
             )
@@ -106,18 +188,16 @@ def _run_task(args, runtime: dict, task: str, interactive: bool) -> None:
         # 任务级状态不跨任务保留，避免下一个任务误用上一个的 scope/checkpoint。
         runtime["registry"].scope = None
         runtime["registry"].checkpoint = None
+        runtime["registry"].confirm = None
         lock.release()
 
     if interactive:
         # 交互模式沿用 repl.py 的简洁输出：每步由 verbose 打印，这里只报 trace。
-        print(f"trace: {trace.path}")
+        print(style(f"trace: {_display_trace(trace.path)}", "dim"))
         return
-    print(f"task:   {task_id}")
-    print(f"status: {state.status} ({state.stop_reason})")
-    print(f"steps:  {len(state.steps)}  tokens: {state.tokens}")
-    print(f"result: {state.result}")
-    print(f"session: {runtime['session'].session_id}")
-    print(f"trace:  {trace.path}")
+    print(style(f"task:   {task_id}", "dim"))
+    print(style(f"session: {runtime['session'].session_id}", "dim"))
+    print(style(f"trace:  {_display_trace(trace.path)}", "dim"))
 
 
 def main() -> None:
@@ -126,7 +206,7 @@ def main() -> None:
     # 中文依旧乱码。现在先切控制台代码页到 65001，再统一 UTF-8 输出。
     configure_console()
 
-    parser = argparse.ArgumentParser(description="D1 终端 Agent")
+    parser = argparse.ArgumentParser(description="D1 CoderAgent")
     # 新增：--task 改为可选。不传时进入交互模式（原 repl.py 的能力），
     # 传了就是原来的单任务模式，行为不变。
     parser.add_argument(
@@ -219,16 +299,19 @@ def main() -> None:
         # --new-session 强制新开，--session 固定到指定会话。
         if args.session:
             session = SessionStore(args.session)
+            session_mode = "pinned"
         elif args.new_session:
             session = SessionStore()
+            session_mode = "new"
         else:
-            session = SessionStore.open_latest() or SessionStore()
+            latest = SessionStore.open_latest()
+            session = latest or SessionStore()
+            session_mode = "resumed" if latest else "new"
         print(
-            f"终端 Agent | cwd={cwd} | session={session.session_id} | "
+            f"CoderAgent | cwd={_display_path(cwd)} | "
+            f"session={session.session_id} ({session_mode}) | "
             f"输入任务，exit 退出"
         )
-    session.touch_latest()
-
     runtime = {
         "cwd": cwd,
         "make_llm": make_llm,
@@ -238,6 +321,7 @@ def main() -> None:
         "registry": registry,
         "review_registry": review_registry,
         "session": session,
+        "approval": ApprovalPolicy(),
     }
 
     try:
